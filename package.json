@@ -48,7 +48,15 @@
     "llm",
     "typescript",
     "chat",
-    "memory"
+    "memory",
+    "ai-agents",
+    "agent-framework",
+    "openai",
+    "anthropic",
+    "gemini",
+    "ollama",
+    "rag",
+    "mcp"
   ],
   "dependencies": {
     "@anthropic-ai/sdk": "0.125.0",
