@@ -19,6 +19,9 @@ export interface ParsedSchedule {
  * - 'after:5s' → run after 5 seconds delay
  * - 'after:30m' → run after 30 minutes delay
  * - 'after:2h' → run after 2 hours delay
+ *
+ * Dates and times are wall-clock values in `timezone` (an IANA name, default 'UTC'),
+ * independent of the host machine's timezone. An unknown timezone is rejected.
  */
 export function parseScheduleString(scheduleStr: string, timezone: string = 'UTC'): ParsedSchedule {
   try {
@@ -28,6 +31,14 @@ export function parseScheduleString(scheduleStr: string, timezone: string = 'UTC
         schedule: {} as Schedule,
         isValid: false,
         error: 'Empty schedule string',
+      };
+    }
+
+    if (!isValidTimezone(timezone)) {
+      return {
+        schedule: {} as Schedule,
+        isValid: false,
+        error: `Invalid timezone: ${timezone}`,
       };
     }
 
@@ -96,11 +107,10 @@ export function parseScheduleString(scheduleStr: string, timezone: string = 'UTC
         return parseOnce(parts[1], parts[2], timezone);
 
       case '':
-        // Handle '@15:30' format (once today)
+        // Handle '@15:30' format (once today, where "today" is the date in the schedule's timezone)
         if (parts.length >= 2) {
-          const isoString = new Date().toISOString();
-          const dateParts = isoString.split('T');
-          const today = dateParts[0] ?? isoString.slice(0, 10); // Fallback to slice if split fails
+          const now = zonedParts(new Date(), timezone);
+          const today = `${now.year}-${pad2(now.month)}-${pad2(now.day)}`;
           return parseOnce(today, parts[1], timezone);
         }
         return {
@@ -126,9 +136,9 @@ export function parseScheduleString(scheduleStr: string, timezone: string = 'UTC
 }
 
 function parseHourly(timezone: string): ParsedSchedule {
-  const now = new Date();
-  const nextHour = new Date(now);
-  nextHour.setHours(now.getHours() + 1, 0, 0, 0);
+  // Top of the next hour on the timezone's clock (matters for zones with a :30 or :45 offset)
+  const now = zonedParts(new Date(), timezone);
+  const nextHour = zonedTimeToDate(now.year, now.month, now.day, now.hour + 1, 0, timezone);
 
   return {
     schedule: {
@@ -146,19 +156,30 @@ function parseHourly(timezone: string): ParsedSchedule {
 }
 
 function parseDaily(timeStr: string, timezone: string): ParsedSchedule {
-  const executeAt = parseTime(timeStr, timezone);
-  if (!executeAt.isValid || !executeAt.time) {
+  const time = parseTime(timeStr);
+  if (!time.isValid) {
     return {
       schedule: {} as Schedule,
       isValid: false,
-      error: executeAt.error ?? 'Failed to parse time',
+      error: time.error,
     };
   }
+
+  // Today's date in the timezone at the given wall-clock time
+  const today = zonedParts(new Date(), timezone);
+  const executeAt = zonedTimeToDate(
+    today.year,
+    today.month,
+    today.day,
+    time.hours,
+    time.minutes,
+    timezone
+  );
 
   return {
     schedule: {
       type: 'recurring',
-      executeAt: executeAt.time,
+      executeAt,
       recurrence: {
         pattern: 'daily' as RecurrencePattern,
         interval: 1,
@@ -179,17 +200,17 @@ function parseWeekly(dayStr: string, timeStr: string, timezone: string): ParsedS
     };
   }
 
-  const executeAt = parseTime(timeStr, timezone);
-  if (!executeAt.isValid || !executeAt.time) {
+  const time = parseTime(timeStr);
+  if (!time.isValid) {
     return {
       schedule: {} as Schedule,
       isValid: false,
-      error: executeAt.error ?? 'Failed to parse time',
+      error: time.error,
     };
   }
 
   // Find next occurrence of this day
-  const nextDate = getNextWeekday(dayOfWeek, executeAt.time);
+  const nextDate = getNextWeekday(dayOfWeek, time, timezone);
 
   return {
     schedule: {
@@ -224,17 +245,17 @@ function parseMonthly(dayStr: string, timeStr: string, timezone: string): Parsed
     };
   }
 
-  const executeAt = parseTime(timeStr, timezone);
-  if (!executeAt.isValid || !executeAt.time) {
+  const time = parseTime(timeStr);
+  if (!time.isValid) {
     return {
       schedule: {} as Schedule,
       isValid: false,
-      error: executeAt.error ?? 'Failed to parse time',
+      error: time.error,
     };
   }
 
   // Find next occurrence of this day of month
-  const nextDate = getNextMonthDay(dayOfMonth, executeAt.time);
+  const nextDate = getNextMonthDay(dayOfMonth, time, timezone);
 
   return {
     schedule: {
@@ -278,18 +299,17 @@ function parseOnce(dateStr: string, timeStr: string, timezone: string): ParsedSc
     };
   }
 
-  const executeAt = parseTime(timeStr, timezone);
-  if (!executeAt.isValid || !executeAt.time) {
+  const time = parseTime(timeStr);
+  if (!time.isValid) {
     return {
       schedule: {} as Schedule,
       isValid: false,
-      error: executeAt.error ?? 'Failed to parse time',
+      error: time.error,
     };
   }
 
-  // Combine date and time
-  const finalDate = new Date(date);
-  finalDate.setHours(executeAt.time.getHours(), executeAt.time.getMinutes(), 0, 0);
+  // The date and time are wall-clock values in the schedule's timezone
+  const finalDate = zonedTimeToDate(year, month, day, time.hours, time.minutes, timezone);
 
   return {
     schedule: {
@@ -301,13 +321,12 @@ function parseOnce(dateStr: string, timeStr: string, timezone: string): ParsedSc
   };
 }
 
-interface ParsedTime {
-  isValid: boolean;
-  time?: Date;
-  error?: string;
-}
+/** A wall-clock time of day, not tied to any date or timezone yet */
+type ParsedTime =
+  | { isValid: true; hours: number; minutes: number }
+  | { isValid: false; error: string };
 
-function parseTime(timeStr: string, timezone?: string): ParsedTime {
+function parseTime(timeStr: string): ParsedTime {
   const timeMatch = timeStr.match(/^(\d{1,2}):(\d{2})$/);
   if (!timeMatch) {
     return {
@@ -326,13 +345,95 @@ function parseTime(timeStr: string, timezone?: string): ParsedTime {
     };
   }
 
-  // Use timezone parameter for proper timezone-aware date creation
-  const now = timezone
-    ? new Date(new Date().toLocaleString('en-US', { timeZone: timezone }))
-    : new Date();
-  now.setHours(hours, minutes, 0, 0);
+  return { isValid: true, hours, minutes };
+}
 
-  return { isValid: true, time: now };
+/** Calendar date and wall-clock time as seen in a given timezone */
+interface ZonedParts {
+  year: number;
+  month: number; // 1-12
+  day: number;
+  hour: number;
+  minute: number;
+  weekday: number; // 0=Sunday
+}
+
+const WEEKDAYS: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function isValidTimezone(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** Read the calendar date and time that an instant has in the given timezone */
+function zonedParts(date: Date, timezone: string): ZonedParts {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    weekday: 'short',
+  }).formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? '';
+
+  return {
+    year: Number(value('year')),
+    month: Number(value('month')),
+    day: Number(value('day')),
+    hour: Number(value('hour')),
+    minute: Number(value('minute')),
+    weekday: WEEKDAYS[value('weekday')] ?? 0,
+  };
+}
+
+/** Offset of the timezone from UTC at the given instant, in milliseconds */
+function timezoneOffsetMs(instantMs: number, timezone: string): number {
+  const p = zonedParts(new Date(instantMs), timezone);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+  const truncated = instantMs - (((instantMs % 60000) + 60000) % 60000);
+  return asUtc - truncated;
+}
+
+/**
+ * Convert a wall-clock date and time in a timezone to the instant it names.
+ * Fields may overflow (hour 24, day 32): they roll over like Date.UTC.
+ * Around a DST change: a repeated time resolves to its first occurrence, and a time the
+ * clocks skip resolves to the same distance past the change (02:30 in a 02:00-03:00 gap is 03:30).
+ */
+function zonedTimeToDate(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timezone: string
+): Date {
+  const wallClockAsUtc = Date.UTC(year, month - 1, day, hour, minute);
+  const dayMs = 24 * 60 * 60 * 1000;
+  // Offsets a day before and after cover any single DST change around this wall-clock time
+  const offsetBefore = timezoneOffsetMs(wallClockAsUtc - dayMs, timezone);
+  const offsetAfter = timezoneOffsetMs(wallClockAsUtc + dayMs, timezone);
+
+  const matches = (instant: number): boolean =>
+    instant + timezoneOffsetMs(instant, timezone) === wallClockAsUtc;
+  const candidates = [wallClockAsUtc - offsetBefore, wallClockAsUtc - offsetAfter]
+    .filter(matches)
+    .sort((a, b) => a - b);
+
+  // No candidate means the clocks skipped this time: apply the offset from before the change
+  return new Date(candidates[0] ?? wallClockAsUtc - offsetBefore);
 }
 
 function parseDayOfWeek(dayStr: string): number {
@@ -358,33 +459,48 @@ function parseDayOfWeek(dayStr: string): number {
   return days[dayStr.toLowerCase()] ?? -1;
 }
 
-function getNextWeekday(targetDay: number, time: Date): Date {
-  const now = new Date();
-  const currentDay = now.getDay();
+function getNextWeekday(
+  targetDay: number,
+  time: { hours: number; minutes: number },
+  timezone: string
+): Date {
+  const nowDate = new Date();
+  const now = zonedParts(nowDate, timezone);
 
-  // Check if the target time has already passed today
-  const todayTargetTime = new Date(now);
-  todayTargetTime.setHours(time.getHours(), time.getMinutes(), 0, 0);
-  const hasTimePassed = now >= todayTargetTime;
-
-  let daysUntilTarget = targetDay - currentDay;
-  if (daysUntilTarget < 0 || (daysUntilTarget === 0 && hasTimePassed)) {
-    daysUntilTarget += 7; // Next week
+  let daysUntilTarget = targetDay - now.weekday;
+  if (daysUntilTarget < 0) {
+    daysUntilTarget += 7;
   }
 
-  const nextDate = new Date(now);
-  nextDate.setDate(now.getDate() + daysUntilTarget);
-  nextDate.setHours(time.getHours(), time.getMinutes(), 0, 0);
+  let nextDate = zonedTimeToDate(
+    now.year,
+    now.month,
+    now.day + daysUntilTarget,
+    time.hours,
+    time.minutes,
+    timezone
+  );
+  // Today is the target day but the time has already passed: go to next week
+  if (nextDate <= nowDate) {
+    nextDate = zonedTimeToDate(
+      now.year,
+      now.month,
+      now.day + daysUntilTarget + 7,
+      time.hours,
+      time.minutes,
+      timezone
+    );
+  }
 
   return nextDate;
 }
 
 /**
- * Get the last day of a given month
+ * Get the last day of a given month (month is 1-12)
  */
 function getLastDayOfMonth(year: number, month: number): number {
-  // Create a date for the first day of the next month, then go back one day
-  return new Date(year, month + 1, 0).getDate();
+  // Day 0 of the next month is the last day of this month
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
 /**
@@ -396,43 +512,33 @@ function clampDayToMonth(targetDay: number, year: number, month: number): number
   return Math.min(targetDay, lastDay);
 }
 
-function getNextMonthDay(targetDay: number, time: Date): Date {
-  const now = new Date();
-  const currentDay = now.getDate();
-
-  // Check if the target time has already passed today
-  const todayTargetTime = new Date(now);
-  todayTargetTime.setHours(time.getHours(), time.getMinutes(), 0, 0);
-  const hasTimePassed = now >= todayTargetTime;
-
-  const nextDate = new Date(now);
+function getNextMonthDay(
+  targetDay: number,
+  time: { hours: number; minutes: number },
+  timezone: string
+): Date {
+  const nowDate = new Date();
+  const now = zonedParts(nowDate, timezone);
 
   // Clamp target day to valid day for current month
-  const clampedTargetDayThisMonth = clampDayToMonth(targetDay, now.getFullYear(), now.getMonth());
-
-  if (clampedTargetDayThisMonth > currentDay) {
-    // Target day is later this month (clamped to valid day)
-    nextDate.setDate(clampedTargetDayThisMonth);
-  } else if (clampedTargetDayThisMonth === currentDay && !hasTimePassed) {
-    // Today is the target day and time hasn't passed yet
-    nextDate.setDate(clampedTargetDayThisMonth);
-  } else {
-    // Target day has passed this month, go to next month
-    const nextMonth = now.getMonth() + 1;
-    const nextYear = nextMonth > 11 ? now.getFullYear() + 1 : now.getFullYear();
-    const normalizedMonth = nextMonth % 12;
-
-    // Clamp target day to valid day for next month
-    const clampedTargetDayNextMonth = clampDayToMonth(targetDay, nextYear, normalizedMonth);
-
-    nextDate.setFullYear(nextYear);
-    nextDate.setMonth(normalizedMonth);
-    nextDate.setDate(clampedTargetDayNextMonth);
+  const dayThisMonth = clampDayToMonth(targetDay, now.year, now.month);
+  const thisMonth = zonedTimeToDate(
+    now.year,
+    now.month,
+    dayThisMonth,
+    time.hours,
+    time.minutes,
+    timezone
+  );
+  if (thisMonth > nowDate) {
+    return thisMonth;
   }
 
-  nextDate.setHours(time.getHours(), time.getMinutes(), 0, 0);
-
-  return nextDate;
+  // Target day has passed this month, go to next month (clamped to its length)
+  const nextYear = now.month === 12 ? now.year + 1 : now.year;
+  const nextMonth = now.month === 12 ? 1 : now.month + 1;
+  const dayNextMonth = clampDayToMonth(targetDay, nextYear, nextMonth);
+  return zonedTimeToDate(nextYear, nextMonth, dayNextMonth, time.hours, time.minutes, timezone);
 }
 
 /**
