@@ -207,8 +207,16 @@ function parseWeekly(dayStr: string, timeStr: string, timezone: string): ParsedS
 }
 
 function parseMonthly(dayStr: string, timeStr: string, timezone: string): ParsedSchedule {
-  const dayOfMonth = parseInt(dayStr);
-  if (isNaN(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31) {
+  if (!/^\d{1,2}$/.test(dayStr)) {
+    return {
+      schedule: {} as Schedule,
+      isValid: false,
+      error: `Invalid day of month: ${dayStr}`,
+    };
+  }
+
+  const dayOfMonth = Number(dayStr);
+  if (dayOfMonth < 1 || dayOfMonth > 31) {
     return {
       schedule: {} as Schedule,
       isValid: false,
@@ -244,8 +252,25 @@ function parseMonthly(dayStr: string, timeStr: string, timezone: string): Parsed
 }
 
 function parseOnce(dateStr: string, timeStr: string, timezone: string): ParsedSchedule {
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!dateMatch) {
+    return {
+      schedule: {} as Schedule,
+      isValid: false,
+      error: `Invalid date: ${dateStr}`,
+    };
+  }
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    isNaN(date.getTime()) ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() + 1 !== month ||
+    date.getUTCDate() !== day
+  ) {
     return {
       schedule: {} as Schedule,
       isValid: false,
