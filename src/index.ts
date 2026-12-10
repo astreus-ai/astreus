@@ -103,5 +103,31 @@ export type {
   ContextSummary,
 } from './context/types';
 
+// Error exports
+export {
+  AstreusError,
+  ConfigurationError,
+  ContextError,
+  DatabaseError,
+  GraphNodeError,
+  KnowledgeError,
+  LLMApiError,
+  MCPConnectionError,
+  SubAgentError,
+  ToolError,
+  VisionError,
+  isAstreusError,
+  isConfigurationError,
+  isContextError,
+  isDatabaseError,
+  isGraphNodeError,
+  isKnowledgeError,
+  isLLMApiError,
+  isMCPConnectionError,
+  isSubAgentError,
+  isToolError,
+  isVisionError,
+} from './errors';
+
 // Default export
 export { default } from './agent';
