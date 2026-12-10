@@ -56,6 +56,26 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
 
+### Before you open a pull request
+
+Use Node.js 22 or later. From the repository root, install dependencies and run
+the same checks as the publish gate:
+
+```sh
+npm install          # Install dependencies
+npm run format:check  # Check formatting without rewriting files
+npm run lint          # Lint source and test files
+npm run typecheck     # Check TypeScript types in source and tests
+npm test              # Run the test suite
+npm run build         # Build the package and its type declarations
+```
+
+The PostgreSQL tests start a temporary local instance and skip if PostgreSQL
+binaries are unavailable. To run them with a local installation that is not
+detected automatically, set `ASTREUS_TEST_PG_BIN` to the directory containing
+`initdb` and `pg_ctl` before running `npm test`. The rest of the suite does not
+require PostgreSQL.
+
 ## 📄 License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
