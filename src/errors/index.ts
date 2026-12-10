@@ -312,6 +312,34 @@ export function isSubAgentError(error: unknown): error is SubAgentError {
 }
 
 /**
+ * Type guard to check if an error is a ContextError
+ */
+export function isContextError(error: unknown): error is ContextError {
+  return error instanceof ContextError;
+}
+
+/**
+ * Type guard to check if an error is a KnowledgeError
+ */
+export function isKnowledgeError(error: unknown): error is KnowledgeError {
+  return error instanceof KnowledgeError;
+}
+
+/**
+ * Type guard to check if an error is a VisionError
+ */
+export function isVisionError(error: unknown): error is VisionError {
+  return error instanceof VisionError;
+}
+
+/**
+ * Type guard to check if an error is a ConfigurationError
+ */
+export function isConfigurationError(error: unknown): error is ConfigurationError {
+  return error instanceof ConfigurationError;
+}
+
+/**
  * Wrap an error with proper cause chaining
  * Helper function for consistent error wrapping
  *
