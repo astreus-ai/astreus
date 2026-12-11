@@ -6,6 +6,10 @@ English | [简体中文](README.zh-Hans.md) | [日本語](README.ja.md)
 
 Build AI agents in TypeScript that delegate to sub-agents, remember across sessions, run graph workflows and call MCP tools. Open source, npm install and go.
 
+[![Astreus AI demo](assets/astreus-demo.gif)](https://youtu.be/sQF-JJFfNZo)
+
+[Watch the full 4K demo on YouTube](https://youtu.be/sQF-JJFfNZo)
+
 [![npm version](https://badge.fury.io/js/@astreus-ai%2Fastreus.svg)](https://badge.fury.io/js/@astreus-ai%2Fastreus)
 [![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus.svg)](https://www.npmjs.com/package/@astreus-ai/astreus)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen)](https://nodejs.org/)

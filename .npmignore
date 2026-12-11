@@ -37,6 +37,9 @@ jest.config.js
 .gitlab-ci.yml
 .travis.yml
 
+# README media, shown from the repository and not needed in the package
+assets/astreus-demo.gif
+
 # Documentation source (keep only README.md)
 docs/
 examples/

@@ -6,6 +6,10 @@
 
 TypeScript で AI エージェントを構築できます。サブエージェントへの委任、セッションをまたいだ記憶、グラフワークフローの実行、MCP ツールの呼び出しに対応。オープンソースで、npm install するだけで始められます。
 
+[![Astreus AI デモ](assets/astreus-demo.gif)](https://youtu.be/sQF-JJFfNZo)
+
+[YouTube で 4K の完全版デモを見る](https://youtu.be/sQF-JJFfNZo)
+
 [![npm version](https://badge.fury.io/js/@astreus-ai%2Fastreus.svg)](https://badge.fury.io/js/@astreus-ai%2Fastreus)
 [![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus.svg)](https://www.npmjs.com/package/@astreus-ai/astreus)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen)](https://nodejs.org/)

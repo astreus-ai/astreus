@@ -6,6 +6,10 @@
 
 用 TypeScript 构建 AI 智能体：委派给子智能体、跨会话记忆、运行图工作流并调用 MCP 工具。开源，npm install 即可上手。
 
+[![Astreus AI 演示](assets/astreus-demo.gif)](https://youtu.be/sQF-JJFfNZo)
+
+[在 YouTube 上观看完整的 4K 演示](https://youtu.be/sQF-JJFfNZo)
+
 [![npm version](https://badge.fury.io/js/@astreus-ai%2Fastreus.svg)](https://badge.fury.io/js/@astreus-ai%2Fastreus)
 [![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus.svg)](https://www.npmjs.com/package/@astreus-ai/astreus)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen)](https://nodejs.org/)
