@@ -114,6 +114,20 @@ function isValidRole(role: unknown): role is 'user' | 'assistant' | 'system' {
   return role === 'user' || role === 'assistant' || role === 'system';
 }
 
+/**
+ * Create the agent's own logger. `debug: true` turns on debug output for this agent;
+ * otherwise the level is left to the Logger, which follows LOG_LEVEL (default `info`).
+ */
+function createAgentLogger(agentName: string, debug: boolean): Logger {
+  return new Logger({
+    ...(debug ? { level: 'debug' as const } : {}),
+    debug,
+    enableConsole: true,
+    enableFile: false,
+    agentName,
+  });
+}
+
 // Maximum session messages to prevent unbounded memory growth
 const MAX_SESSION_MESSAGES = 1000;
 
@@ -130,14 +144,7 @@ export abstract class BaseAgent implements IAgent {
     this.data = data;
 
     // Create isolated logger instance for this agent (not shared)
-    const debugMode = data.debug === true;
-    this.logger = new Logger({
-      level: debugMode ? 'debug' : 'info',
-      debug: debugMode,
-      enableConsole: true,
-      enableFile: false,
-      agentName: data.name,
-    });
+    this.logger = createAgentLogger(data.name, data.debug === true);
   }
 
   /**
@@ -217,15 +224,7 @@ export abstract class BaseAgent implements IAgent {
       if (loggerWithDispose.dispose) {
         loggerWithDispose.dispose();
       }
-      const debugMode = updates.debug === true;
-      const agentName = this.data.name || 'unknown';
-      this.logger = new Logger({
-        level: debugMode ? 'debug' : 'info',
-        debug: debugMode,
-        enableConsole: true,
-        enableFile: false,
-        agentName,
-      });
+      this.logger = createAgentLogger(this.data.name || 'unknown', updates.debug === true);
     }
   }
 
