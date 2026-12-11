@@ -117,6 +117,21 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
 
+### Before you open a PR
+
+The project needs Node.js 22 or newer. Run these from the repository root; after `npm install`, they are the checks `prepublishOnly` runs before every `npm publish`:
+
+```bash
+npm install            # install dependencies
+npm run format:check   # Prettier check of src/ and tests/ (npm run format fixes it)
+npm run lint           # ESLint on src/ and tests/
+npm run typecheck      # tsc for the library and for the tests
+npm test               # run the test suite (tests/*.test.ts) with node:test
+npm run build          # build dist/ with tsup
+```
+
+The PostgreSQL cases in `tests/database.test.ts` start a private, throwaway PostgreSQL server and are reported as skipped when no PostgreSQL binaries are found. They look in the usual PostgreSQL 17 install paths, then in `pg_config --bindir`. To use another install, set `ASTREUS_TEST_PG_BIN` to the directory that holds `initdb` and `pg_ctl`, for example `ASTREUS_TEST_PG_BIN=/usr/lib/postgresql/17/bin npm test`.
+
 ## 📄 License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

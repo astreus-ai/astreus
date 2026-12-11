@@ -117,6 +117,21 @@ const response = await agent.ask('How can you help me?');
 4. ブランチにプッシュする（`git push origin feature/amazing-feature`）
 5. Pull Request を作成する
 
+### Pull Request を作成する前に
+
+Node.js 22 以上が必要です。リポジトリのルートで次のコマンドを実行してください。`npm install` 以外は、`npm publish` の前に `prepublishOnly` が実行するチェックです。
+
+```bash
+npm install            # 依存関係をインストール
+npm run format:check   # src/ と tests/ の Prettier チェック（npm run format で修正）
+npm run lint           # src/ と tests/ に ESLint を実行
+npm run typecheck      # ライブラリとテストを tsc で型チェック
+npm test               # node:test でテストスイート（tests/*.test.ts）を実行
+npm run build          # tsup で dist/ をビルド
+```
+
+`tests/database.test.ts` の PostgreSQL のテストは、使い捨ての PostgreSQL サーバーを専用に起動します。PostgreSQL のバイナリが見つからない場合はスキップとして報告されます。バイナリは一般的な PostgreSQL 17 のインストール先、次に `pg_config --bindir` から探します。別のインストールを使うには、`ASTREUS_TEST_PG_BIN` に `initdb` と `pg_ctl` があるディレクトリを指定してください（例: `ASTREUS_TEST_PG_BIN=/usr/lib/postgresql/17/bin npm test`）。
+
 ## 📄 ライセンス
 
 このプロジェクトは MIT ライセンスのもとで公開されています。詳しくは [LICENSE](LICENSE) ファイルをご覧ください。

@@ -117,6 +117,21 @@ const response = await agent.ask('How can you help me?');
 4. 推送到分支（`git push origin feature/amazing-feature`）
 5. 发起 Pull Request
 
+### 提交 Pull Request 之前
+
+需要 Node.js 22 或更高版本。请在仓库根目录运行以下命令；除 `npm install` 外，它们就是每次 `npm publish` 前 `prepublishOnly` 运行的检查：
+
+```bash
+npm install            # 安装依赖
+npm run format:check   # 对 src/ 和 tests/ 进行 Prettier 检查（npm run format 可自动修复）
+npm run lint           # 对 src/ 和 tests/ 运行 ESLint
+npm run typecheck      # 用 tsc 检查库和测试的类型
+npm test               # 用 node:test 运行测试套件（tests/*.test.ts）
+npm run build          # 用 tsup 构建 dist/
+```
+
+`tests/database.test.ts` 中的 PostgreSQL 用例会启动一个专用的临时 PostgreSQL 服务器；找不到 PostgreSQL 二进制文件时，这些用例会报告为已跳过。它们先在常见的 PostgreSQL 17 安装路径中查找，再查找 `pg_config --bindir`。要使用其他安装，请将 `ASTREUS_TEST_PG_BIN` 设为包含 `initdb` 和 `pg_ctl` 的目录，例如 `ASTREUS_TEST_PG_BIN=/usr/lib/postgresql/17/bin npm test`。
+
 ## 📄 许可证
 
 本项目采用 MIT 许可证，详情见 [LICENSE](LICENSE) 文件。
