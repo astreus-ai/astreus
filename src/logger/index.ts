@@ -1,6 +1,12 @@
 import pino from 'pino';
 import { Logger as ILogger, LoggerConfig, LogLevel, LogData } from './types';
 
+/** Product name shown in the pretty log prefix and stored in each JSON record's `framework` field. */
+const PRODUCT_NAME = 'Astreus AI';
+
+// Pretty console line: `Astreus AI [agent] module → message`
+const PRETTY_MESSAGE_FORMAT = `\x1b[36m${PRODUCT_NAME} [\x1b[34m{agent}\x1b[36m] {module}\x1b[0m → \x1b[32m{msg}\x1b[0m`;
+
 export class Logger implements ILogger {
   private pino: pino.Logger;
   public config: LoggerConfig;
@@ -37,7 +43,7 @@ export class Logger implements ILogger {
         },
       },
       base: {
-        framework: 'Astreus',
+        framework: PRODUCT_NAME,
       },
       timestamp: this.config.debug ? pino.stdTimeFunctions.isoTime : false,
     };
@@ -54,8 +60,7 @@ export class Logger implements ILogger {
             ignore: this.config.debug
               ? 'pid,hostname,framework,level,time,module,agent,err'
               : 'pid,hostname,framework,level,time,module,agent,data,err',
-            messageFormat:
-              '\x1b[36mAstreus [\x1b[34m{agent}\x1b[36m] {module}\x1b[0m → \x1b[32m{msg}\x1b[0m',
+            messageFormat: PRETTY_MESSAGE_FORMAT,
             customColors: 'info:cyan,warn:yellow,error:red',
             hideObject: !this.config.debug,
             singleLine: false,
@@ -80,7 +85,7 @@ export class Logger implements ILogger {
     const logObject: Record<string, LogData> = {
       msg: message,
       module,
-      framework: 'Astreus',
+      framework: PRODUCT_NAME,
       agent: agentName ?? this.config.agentName ?? 'System',
     };
 
@@ -186,7 +191,7 @@ export class Logger implements ILogger {
         },
       },
       base: {
-        framework: 'Astreus',
+        framework: PRODUCT_NAME,
       },
       timestamp: debug ? pino.stdTimeFunctions.isoTime : false,
     };
@@ -202,8 +207,7 @@ export class Logger implements ILogger {
             ignore: debug
               ? 'pid,hostname,framework,level,time,module,agent,err'
               : 'pid,hostname,framework,level,time,module,agent,data,err',
-            messageFormat:
-              '\x1b[36mAstreus [\x1b[34m{agent}\x1b[36m] {module}\x1b[0m → \x1b[32m{msg}\x1b[0m',
+            messageFormat: PRETTY_MESSAGE_FORMAT,
             customColors: 'info:cyan,warn:yellow,error:red',
             hideObject: !debug,
             singleLine: false,

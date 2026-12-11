@@ -170,3 +170,13 @@ test('LOG_LEVEL=warn hides info records, and SQLite queries log no pool warning'
     [{ level: 'warn', msg: 'fixture warning' }]
   );
 });
+
+test('log records and the pretty prefix name the product Astreus AI', async () => {
+  const json = await runFixture({ NODE_ENV: 'production', LOG_LEVEL: 'warn' });
+  const [record] = parseRecords(json.stdout);
+  assert.equal(record?.framework, 'Astreus AI');
+
+  const pretty = await runFixture({ LOG_LEVEL: 'warn', NO_COLOR: '1' });
+  assert.equal(pretty.code, 0);
+  assert.match(pretty.stdout, /Astreus AI \[.*shutdown-fixture.*fixture warning/);
+});
