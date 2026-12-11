@@ -596,6 +596,61 @@ test('Tarn: query errors, rollback and acquisition failures leave no phantom che
   await unavailable.destroy();
 });
 
+/** Records warning messages so a test can check what the pool monitor reported. */
+class WarningCollector extends Logger {
+  readonly warnings: string[] = [];
+
+  constructor() {
+    super({ level: 'silent', enableConsole: false });
+  }
+
+  override warn(message: string): void {
+    this.warnings.push(message);
+  }
+}
+
+const HIGH_UTILIZATION = 'Connection pool utilization high';
+
+test('Tarn: a single-connection SQLite pool never reports high utilization', async () => {
+  const sqlite = knex(
+    createKnexConfig({ connectionString: `sqlite://${join(directory, 'pool.sqlite')}` })
+  );
+  pools.add(sqlite);
+  const warnings = new WarningCollector();
+  const monitor = getPoolManager(sqlite, 30000, warnings);
+  await sqlite.raw('SELECT 1');
+  await sqlite.transaction(async (trx) => {
+    await trx.raw('SELECT 1');
+  });
+  await sqlite.raw('SELECT 1');
+  assert.equal(monitor.getStats().maxPoolSize, 1);
+  assert.equal(monitor.getStats().totalAcquired, 3);
+  assert.deepEqual(warnings.warnings, []);
+  await sqlite.destroy();
+});
+
+test('Tarn: a PostgreSQL pool reports high utilization at 80% of its connections', async (t) => {
+  if (postgresSkipReason) return t.skip(postgresSkipReason);
+  const sql = createPool(2);
+  const warnings = new WarningCollector();
+  getPoolManager(sql, 30000, warnings);
+  const pool = sql.client.pool;
+  assert.ok(pool);
+  const first: unknown = await pool.acquire().promise;
+  t.after(() => {
+    pool.release(first);
+  });
+  assert.deepEqual(warnings.warnings, []);
+  const second: unknown = await pool.acquire().promise;
+  t.after(() => {
+    pool.release(second);
+  });
+  assert.deepEqual(warnings.warnings, [HIGH_UTILIZATION]);
+  pool.release(first);
+  pool.release(second);
+  await sql.destroy();
+});
+
 test('PostgreSQL: plaintext graph/node/edge metadata retains driver objects through save/load/save', async (t) => {
   if (postgresSkipReason) return t.skip(postgresSkipReason);
   configureEncryption(false);

@@ -73,7 +73,9 @@ export class ConnectionPoolManager {
     });
     this.totalAcquired++;
 
-    if (this.activeConnections.size >= this.maxPoolSize * 0.8) {
+    // A single-connection pool (SQLite) is fully used by every query by design, so
+    // utilization only signals pressure when the pool can hold more than one connection.
+    if (this.maxPoolSize > 1 && this.activeConnections.size >= this.maxPoolSize * 0.8) {
       this.logger.warn('Connection pool utilization high', {
         active: this.activeConnections.size,
         max: this.maxPoolSize,
