@@ -596,6 +596,16 @@ function parseAfterDelay(delayStr: string, timezone: string): ParsedSchedule {
   // Calculate execution time
   const executeAt = new Date(Date.now() + delayMs);
 
+  // A huge amount overflows: past Number.MAX_SAFE_INTEGER the delay loses precision (or is
+  // Infinity), and past the largest representable date executeAt is an Invalid Date.
+  if (!Number.isSafeInteger(delayMs) || isNaN(executeAt.getTime())) {
+    return {
+      schedule: {} as Schedule,
+      isValid: false,
+      error: `Delay is too large: ${delayStr}`,
+    };
+  }
+
   return {
     schedule: {
       type: 'once',

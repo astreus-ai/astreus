@@ -265,6 +265,33 @@ test('after: rejects a zero delay, unsupported units and malformed delays', () =
   }
 });
 
+test('after: rejects delays past the largest date in every unit', (t) => {
+  freezeClock(t);
+  // The largest Date is +275760-09-13T00:00:00.000Z, 8638255200600000 ms after FROZEN_NOW
+  const lastValid: Array<[string, string]> = [
+    ['after:8638255200600s', '+275760-09-13T00:00:00.000Z'],
+    ['after:143970920010m', '+275760-09-13T00:00:00.000Z'],
+    ['after:2399515333h', '+275760-09-12T23:30:00.000Z'],
+  ];
+  for (const [input, executeAt] of lastValid) {
+    const parsed = parseScheduleString(input);
+    assert.equal(parsed.isValid, true, `${input}: ${parsed.error}`);
+    assert.equal(parsed.schedule.executeAt.toISOString(), executeAt, input);
+  }
+
+  for (const input of [
+    'after:8638255200601s',
+    'after:143970920011m',
+    'after:2399515334h',
+    'after:99999999999h',
+    // Past Number.MAX_SAFE_INTEGER milliseconds, and an amount that parses to Infinity
+    'after:9007199254740993s',
+    `after:${'9'.repeat(400)}s`,
+  ]) {
+    assertRejected(input, `Delay is too large: ${input}`);
+  }
+});
+
 test('parseScheduleString reports empty, unknown and incomplete schedules', () => {
   assertRejected('', 'Empty schedule string');
   assertRejected('   ', 'Empty schedule string');
