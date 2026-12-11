@@ -1,12 +1,39 @@
-![Astreus](assets/intro.webp)
+English | [简体中文](README.zh-Hans.md) | [日本語](README.ja.md)
 
-Open-source AI agent framework for building autonomous systems that solve real-world tasks effectively.
+![Astreus AI](assets/intro.webp)
+
+**Agents that delegate, remember, and finish the job.**
+
+Build AI agents in TypeScript that delegate to sub-agents, remember across sessions, run graph workflows and call MCP tools. Open source, npm install and go.
 
 [![npm version](https://badge.fury.io/js/@astreus-ai%2Fastreus.svg)](https://badge.fury.io/js/@astreus-ai%2Fastreus)
+[![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus.svg)](https://www.npmjs.com/package/@astreus-ai/astreus)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen)](https://nodejs.org/)
 [![code style: prettier](https://img.shields.io/badge/code_style-prettier-ff69b4.svg)](https://github.com/prettier/prettier)
 [![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+## Quick Start
+
+Scaffold a ready-to-run agent project:
+
+```bash
+npx @astreus-ai/create-astreus-agent my-agent
+```
+
+`npm create @astreus-ai/astreus-agent@latest my-agent` runs the same scaffolder.
+
+## Why Astreus AI
+
+- **[Sub-agents](https://astreus.org/docs/framework/sub-agents)**: a coordinator hands work to specialist agents with auto, manual or sequential delegation.
+- **[Graph workflows](https://astreus.org/docs/framework/graph)**: tasks run as a dependency graph, and independent nodes can run in parallel.
+- **[Persistent memory](https://astreus.org/docs/framework/memory)**: agents remember across sessions, stored in SQLite or PostgreSQL.
+- **[MCP](https://astreus.org/docs/framework/mcp)**: connect Model Context Protocol servers and their tools become available to the agent.
+- **[Multi-provider](https://astreus.org/docs/framework/llm)**: OpenAI, Claude, Gemini and Ollama behind one API, so switching models does not change your code.
+
+## Requirements
+
+Node.js 22+. Memory runs on SQLite or PostgreSQL; knowledge (RAG) needs PostgreSQL with pgvector.
 
 ## Installation
 
@@ -40,6 +67,40 @@ const response = await agent.ask('How can you help me?');
 - **Knowledge Base**: RAG integration with document chunking, vector embeddings, and similarity search
 - **Multi-LLM Integration**: Unified interface for OpenAI, Claude, Gemini, and Ollama with automatic model routing
 
+## Examples
+
+Runnable projects live in the [examples repository](https://github.com/astreus-ai/examples).
+
+### Beginner
+
+| Example | Description |
+|---------|-------------|
+| [your-first-agent](https://github.com/astreus-ai/examples/tree/main/your-first-agent) | Create your first AI agent |
+| [agent-with-memory](https://github.com/astreus-ai/examples/tree/main/agent-with-memory) | Add persistent memory to agents |
+| [agent-with-knowledge](https://github.com/astreus-ai/examples/tree/main/agent-with-knowledge) | Integrate knowledge bases |
+| [agent-with-vision](https://github.com/astreus-ai/examples/tree/main/agent-with-vision) | Enable vision capabilities |
+
+### Intermediate
+
+| Example | Description |
+|---------|-------------|
+| [basic-graphs](https://github.com/astreus-ai/examples/tree/main/basic-graphs) | Build basic workflow graphs |
+| [sub-agents-basic](https://github.com/astreus-ai/examples/tree/main/sub-agents-basic) | Work with sub-agents |
+| [task-attachments](https://github.com/astreus-ai/examples/tree/main/task-attachments) | Handle task attachments |
+| [custom-plugins](https://github.com/astreus-ai/examples/tree/main/custom-plugins) | Create custom plugins |
+| [agent-persistence](https://github.com/astreus-ai/examples/tree/main/agent-persistence) | Persist agent state |
+
+### Advanced
+
+| Example | Description |
+|---------|-------------|
+| [complex-workflows](https://github.com/astreus-ai/examples/tree/main/complex-workflows) | Build complex multi-step workflows |
+| [graph-sub-agents](https://github.com/astreus-ai/examples/tree/main/graph-sub-agents) | Combine graphs with sub-agents |
+| [sub-agents-advanced](https://github.com/astreus-ai/examples/tree/main/sub-agents-advanced) | Advanced sub-agent patterns |
+| [scheduled-workflows](https://github.com/astreus-ai/examples/tree/main/scheduled-workflows) | Schedule and automate workflows |
+| [context-compression](https://github.com/astreus-ai/examples/tree/main/context-compression) | Optimize context usage |
+| [mcp-integration](https://github.com/astreus-ai/examples/tree/main/mcp-integration) | Model Context Protocol integration |
+
 ## 📖 Documentation
 
 For detailed documentation and advanced features, visit:
@@ -62,6 +123,6 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📬 Contact
 
-Astreus Team - [https://astreus.org](https://astreus.org)
+Astreus AI Team - [https://astreus.org](https://astreus.org)
 
 Project Link: [https://github.com/astreus-ai/astreus](https://github.com/astreus-ai/astreus)
