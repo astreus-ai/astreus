@@ -1040,6 +1040,8 @@ class AsyncMutex {
 }
 
 let database: Database | null = null;
+// True when getDatabase() opened the database from DB_URL; false after an explicit initializeDatabase()
+let databaseOpenedOnDemand = false;
 let isInitializing: Promise<Database> | null = null;
 const initMutex = new AsyncMutex();
 
@@ -1060,6 +1062,7 @@ export async function initializeDatabase(
       await newDatabase.connect();
       await newDatabase.initialize();
       database = newDatabase;
+      databaseOpenedOnDemand = false;
       return database;
     } catch (error) {
       // Cleanup: disconnect if connect succeeded but initialize failed
@@ -1115,6 +1118,7 @@ async function ensureDatabaseInitialized(): Promise<Database> {
         await newDatabase.connect();
         await newDatabase.initialize();
         database = newDatabase;
+        databaseOpenedOnDemand = true;
         return database;
       } catch (error) {
         await newDatabase.disconnect().catch((err) => {
@@ -1148,6 +1152,38 @@ async function ensureDatabaseInitialized(): Promise<Database> {
 
 export async function getDatabase(): Promise<Database> {
   return ensureDatabaseInitialized();
+}
+
+// Number of holders of the shared database: initialized agents plus agent loads in flight.
+// The open pool keeps the process alive, so the last agent.destroy() closes it.
+let databaseHolders = 0;
+
+/** Mark the shared database as in use until the matching releaseDatabase(). */
+export function retainDatabase(): void {
+  databaseHolders++;
+}
+
+/** Drop one hold taken with retainDatabase(). Does not close the database by itself. */
+export function releaseDatabase(): void {
+  if (databaseHolders > 0) databaseHolders--;
+}
+
+/**
+ * Close the shared database if nothing holds it any more and getDatabase() opened it from
+ * DB_URL. The next getDatabase() call opens a fresh connection to the same DB_URL, so a later
+ * Agent.create() keeps working. A database set up with initializeDatabase() belongs to its
+ * caller, who closes it with disconnect(); it is never closed or swapped from here.
+ */
+export async function closeDatabaseIfUnused(): Promise<void> {
+  if (databaseHolders > 0 || !database || !databaseOpenedOnDemand) return;
+  // Wait for any initialization in progress and keep a new one from starting meanwhile.
+  await initMutex.acquire();
+  try {
+    if (databaseHolders > 0 || !database || !databaseOpenedOnDemand) return;
+    await database.disconnect();
+  } finally {
+    initMutex.release();
+  }
 }
 
 export * from './types';

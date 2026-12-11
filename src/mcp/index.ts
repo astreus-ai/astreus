@@ -210,11 +210,19 @@ export class MCP implements IAgentModule {
       exitPromises.push(exitPromise);
     }
 
-    // Wait for all processes to exit (with a maximum timeout)
-    await Promise.race([
-      Promise.all(exitPromises),
-      new Promise<void>((resolve) => setTimeout(resolve, 10000)), // 10 second max wait
-    ]);
+    // Wait for all processes to exit (with a maximum timeout). Clear the timer afterwards so
+    // a finished cleanup does not keep the process alive for the rest of the 10 seconds.
+    let maxWaitTimer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.all(exitPromises),
+        new Promise<void>((resolve) => {
+          maxWaitTimer = setTimeout(resolve, 10000); // 10 second max wait
+        }),
+      ]);
+    } finally {
+      clearTimeout(maxWaitTimer);
+    }
 
     // Clear any remaining force kill timers
     for (const [pid, timer] of this.forceKillTimers.entries()) {

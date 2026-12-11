@@ -39,7 +39,7 @@ import {
   ContextSummary,
   CompressionResult,
 } from '../context/types';
-import { getDatabase } from '../database';
+import { closeDatabaseIfUnused, getDatabase, releaseDatabase, retainDatabase } from '../database';
 import { getProviderForModel } from '../llm/models';
 import { getLLM } from '../llm';
 import { LLMRequestOptions, LLMResponse, LLMMessage, Tool } from '../llm/types';
@@ -294,6 +294,9 @@ export abstract class BaseAgent implements IAgent {
 export class Agent extends BaseAgent implements IAgentWithModules {
   // Static lock map to prevent race conditions during agent creation
   private static creationLock = new Map<string, Promise<Agent>>();
+
+  // True while this agent holds the shared database (from initializeModules() to destroy())
+  private holdsDatabase = false;
 
   // Instance-level operation lock to prevent concurrent chat/run operations
   // This prevents state corruption when multiple calls happen simultaneously
@@ -714,6 +717,20 @@ export class Agent extends BaseAgent implements IAgentWithModules {
         });
       }
       delete this.modules.graph;
+    }
+
+    // Release the shared database; the last live agent closes it so the process can exit
+    if (this.holdsDatabase) {
+      this.holdsDatabase = false;
+      releaseDatabase();
+      try {
+        await closeDatabaseIfUnused();
+      } catch (error) {
+        cleanupErrors.push({
+          module: 'database',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
 
     // Log cleanup errors if any occurred
@@ -1216,9 +1233,28 @@ export class Agent extends BaseAgent implements IAgentWithModules {
   }
 
   /**
-   * Initialize all modules
+   * Initialize all modules. From here until destroy() the agent holds the shared database.
    */
   async initializeModules(): Promise<void> {
+    if (this.holdsDatabase) {
+      await this.setUpModules();
+      return;
+    }
+    retainDatabase();
+    this.holdsDatabase = true;
+    try {
+      await this.setUpModules();
+    } catch (error) {
+      this.holdsDatabase = false;
+      releaseDatabase();
+      throw error;
+    }
+  }
+
+  /**
+   * Set up the agent's modules (see initializeModules)
+   */
+  private async setUpModules(): Promise<void> {
     // User-facing info log with agent details
     this.logger.info(`Initializing agent: ${this.data.name}`);
 
@@ -1405,12 +1441,14 @@ export class Agent extends BaseAgent implements IAgentWithModules {
 
     // Create the agent with lock protection
     // Wrap in a new promise to handle errors and cleanup properly
-    const createPromise = Agent._doCreate(config).catch((error) => {
-      // On error, immediately clean up the lock so other callers can retry
-      // This must happen before the error propagates to prevent others from waiting on a failed promise
-      Agent.creationLock.delete(lockKey);
-      throw error;
-    });
+    const createPromise = Agent.whileHoldingDatabase(() => Agent._doCreate(config)).catch(
+      (error) => {
+        // On error, immediately clean up the lock so other callers can retry
+        // This must happen before the error propagates to prevent others from waiting on a failed promise
+        Agent.creationLock.delete(lockKey);
+        throw error;
+      }
+    );
 
     Agent.creationLock.set(lockKey, createPromise);
 
@@ -1489,26 +1527,30 @@ export class Agent extends BaseAgent implements IAgentWithModules {
    * Find agent by ID
    */
   static async findById(id: string): Promise<Agent | null> {
-    const db = await getDatabase();
-    const agentData = await db.getAgent(id);
-    if (!agentData) return null;
+    return Agent.whileHoldingDatabase(async () => {
+      const db = await getDatabase();
+      const agentData = await db.getAgent(id);
+      if (!agentData) return null;
 
-    const agent = new Agent(agentData);
-    await agent.initializeModules();
-    return agent;
+      const agent = new Agent(agentData);
+      await agent.initializeModules();
+      return agent;
+    });
   }
 
   /**
    * Find agent by name
    */
   static async findByName(name: string): Promise<Agent | null> {
-    const db = await getDatabase();
-    const agentData = await db.getAgentByName(name);
-    if (!agentData) return null;
+    return Agent.whileHoldingDatabase(async () => {
+      const db = await getDatabase();
+      const agentData = await db.getAgentByName(name);
+      if (!agentData) return null;
 
-    const agent = new Agent(agentData);
-    await agent.initializeModules();
-    return agent;
+      const agent = new Agent(agentData);
+      await agent.initializeModules();
+      return agent;
+    });
   }
 
   /**
@@ -1524,46 +1566,62 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     limit?: number;
     offset?: number;
   }): Promise<Agent[]> {
-    const db = await getDatabase();
-    const agentsData = await db.listAgents();
+    return Agent.whileHoldingDatabase(async () => {
+      const db = await getDatabase();
+      const agentsData = await db.listAgents();
 
-    // Apply pagination with sensible defaults to prevent memory issues
-    const limit = Math.min(Math.max(options?.limit ?? 100, 1), 1000);
-    const offset = Math.max(options?.offset ?? 0, 0);
-    const paginatedData = agentsData.slice(offset, offset + limit);
+      // Apply pagination with sensible defaults to prevent memory issues
+      const limit = Math.min(Math.max(options?.limit ?? 100, 1), 1000);
+      const offset = Math.max(options?.offset ?? 0, 0);
+      const paginatedData = agentsData.slice(offset, offset + limit);
 
-    // Lazy loading: Don't initialize modules unless explicitly requested
-    // This prevents memory issues when listing many agents
-    if (options?.initialize) {
-      // Use Promise.allSettled to handle partial failures gracefully
-      const settledResults = await Promise.allSettled(
-        paginatedData.map(async (data) => {
-          const agent = new Agent(data);
-          await agent.initializeModules();
-          return agent;
-        })
-      );
+      // Lazy loading: Don't initialize modules unless explicitly requested
+      // This prevents memory issues when listing many agents
+      if (options?.initialize) {
+        // Use Promise.allSettled to handle partial failures gracefully
+        const settledResults = await Promise.allSettled(
+          paginatedData.map(async (data) => {
+            const agent = new Agent(data);
+            await agent.initializeModules();
+            return agent;
+          })
+        );
 
-      // Collect successful agents and log failures
-      const agents: Agent[] = [];
-      for (let i = 0; i < settledResults.length; i++) {
-        const result = settledResults[i];
-        if (result.status === 'fulfilled') {
-          agents.push(result.value);
-        } else {
-          // Log initialization failure but continue with other agents
-          const agentName = paginatedData[i]?.name ?? 'unknown';
-          const logger = getLogger();
-          logger.warn(`Failed to initialize agent '${agentName}'`, {
-            reason: result.reason instanceof Error ? result.reason.message : String(result.reason),
-          });
+        // Collect successful agents and log failures
+        const agents: Agent[] = [];
+        for (let i = 0; i < settledResults.length; i++) {
+          const result = settledResults[i];
+          if (result.status === 'fulfilled') {
+            agents.push(result.value);
+          } else {
+            // Log initialization failure but continue with other agents
+            const agentName = paginatedData[i]?.name ?? 'unknown';
+            const logger = getLogger();
+            logger.warn(`Failed to initialize agent '${agentName}'`, {
+              reason:
+                result.reason instanceof Error ? result.reason.message : String(result.reason),
+            });
+          }
         }
+        return agents;
       }
-      return agents;
-    }
 
-    // Return agents without full module initialization (lazy loading)
-    return paginatedData.map((data) => new Agent(data));
+      // Return agents without full module initialization (lazy loading)
+      return paginatedData.map((data) => new Agent(data));
+    });
+  }
+
+  /**
+   * Run an agent load while holding the shared database, so a concurrent destroy() of the
+   * last live agent cannot close it mid-load. Agents initialized by `load` take their own hold.
+   */
+  private static async whileHoldingDatabase<T>(load: () => Promise<T>): Promise<T> {
+    retainDatabase();
+    try {
+      return await load();
+    } finally {
+      releaseDatabase();
+    }
   }
 
   /**
