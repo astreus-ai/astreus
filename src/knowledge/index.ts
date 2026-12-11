@@ -9,6 +9,7 @@ import { knowledgeTools } from './plugin';
 import { ToolDefinition } from '../plugin/types';
 import { Logger } from '../logger/types';
 import { DEFAULT_KNOWLEDGE_CONFIG } from './defaults';
+import { chunkText } from './chunking';
 import type { TextItem, TextMarkedContent } from 'pdfjs-dist/types/src/display/api';
 import { getFileSizeAsync } from '../database/utils';
 import * as fs from 'fs';
@@ -876,42 +877,7 @@ export class Knowledge implements IAgentModule {
   }
 
   private chunkText(text: string): string[] {
-    const chunks: string[] = [];
-
-    // Better sentence splitting - handles abbreviations and decimals
-    const sentences = text.match(/[^.!?]*[.!?]+(?:\s|$)/g) || [text];
-
-    // Clean up sentences
-    const cleanSentences = sentences.map((s) => s.trim()).filter((s) => s.length > 0);
-
-    let currentChunk = '';
-
-    for (const sentence of cleanSentences) {
-      // Check if adding this sentence would exceed chunk size
-      if (currentChunk.length + sentence.length > this.chunkSize && currentChunk) {
-        chunks.push(currentChunk.trim());
-
-        // Create overlap by keeping last portion of current chunk
-        const words = currentChunk.trim().split(' ');
-        const overlapWordCount = Math.floor(words.length * (this.chunkOverlap / this.chunkSize));
-
-        if (overlapWordCount > 0) {
-          currentChunk = words.slice(-overlapWordCount).join(' ') + ' ';
-        } else {
-          currentChunk = '';
-        }
-      }
-
-      currentChunk += sentence + ' ';
-    }
-
-    // Add final chunk if it has content
-    if (currentChunk.trim()) {
-      chunks.push(currentChunk.trim());
-    }
-
-    // Filter out very short chunks that won't be useful
-    return chunks.filter((chunk) => chunk.length >= 50);
+    return chunkText(text, this.chunkSize, this.chunkOverlap);
   }
 }
 
