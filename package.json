@@ -1,6 +1,6 @@
 {
   "name": "@astreus-ai/astreus",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Build AI agents in TypeScript that delegate to sub-agents, remember across sessions, run graph workflows and call MCP tools. Open source, npm install and go.",
   "author": "Berke (pzzaworks)",
   "license": "MIT",
