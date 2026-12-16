@@ -1252,8 +1252,16 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     try {
       await this.setUpModules();
     } catch (error) {
-      this.holdsDatabase = false;
-      releaseDatabase();
+      // Tear down the modules set up so far (MCP servers, pools, timers) and give back the
+      // database hold; destroy() handles a partly set-up agent and keeps persisted data.
+      try {
+        await this.destroy();
+      } catch (cleanupError) {
+        console.warn(
+          'Cleanup after a failed agent setup failed:',
+          cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+        );
+      }
       throw error;
     }
   }
@@ -1628,6 +1636,15 @@ export class Agent extends BaseAgent implements IAgentWithModules {
       return await load();
     } finally {
       releaseDatabase();
+      // A load that leaves no agent holding the database (nothing found, a plain list, or a
+      // failure) must close it, or its open pool keeps the process alive.
+      try {
+        await closeDatabaseIfUnused();
+      } catch (closeError) {
+        getLogger().warn('Failed to close the unused database', {
+          error: closeError instanceof Error ? closeError.message : String(closeError),
+        });
+      }
     }
   }
 

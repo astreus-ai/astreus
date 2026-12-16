@@ -13,6 +13,7 @@ import { getPoolManager } from '../src/database/knex';
 
 const execute = promisify(execFile);
 const fixture = join(import.meta.dirname, 'fixtures', 'agent-shutdown.ts');
+const loadExitFixture = join(import.meta.dirname, 'fixtures', 'agent-load-exit.ts');
 const originalEnvironment = {
   DB_URL: process.env.DB_URL,
   LOG_LEVEL: process.env.LOG_LEVEL,
@@ -41,14 +42,17 @@ interface FixtureRun {
   stdout: string;
 }
 
-/** Run the shutdown fixture; a process that does not exit by itself is killed and fails. */
-async function runFixture(environment: Record<string, string>): Promise<FixtureRun> {
+/** Run a fixture (the shutdown one by default); a process that does not exit by itself is killed and fails. */
+async function runFixture(
+  environment: Record<string, string>,
+  script: string = fixture
+): Promise<FixtureRun> {
   // The child picks its own NODE_ENV and LOG_LEVEL; never inherit the test runner's.
   const inherited = { ...process.env };
   delete inherited.NODE_ENV;
   delete inherited.LOG_LEVEL;
   try {
-    const { stdout } = await execute(process.execPath, ['--import', 'tsx', fixture], {
+    const { stdout } = await execute(process.execPath, ['--import', 'tsx', script], {
       env: {
         ...inherited,
         DB_URL: `sqlite://${join(directory, `fixture-${Date.now()}.sqlite`)}`,
@@ -204,6 +208,21 @@ test('a process exits by itself after agent.destroy()', async () => {
   const messages = parseRecords(run.stdout).map((record) => record.msg);
   assert.ok(messages.includes('Database disconnected'));
 });
+
+for (const [fixtureCase, expected] of [
+  ['failed-create', 'create failed'],
+  ['missing-agent', 'not found'],
+  ['list', 'listed 0'],
+] as const) {
+  test(`a process exits by itself after an agent lookup that leaves no agent (${fixtureCase})`, async () => {
+    const run = await runFixture(
+      { NODE_ENV: 'production', LOG_LEVEL: 'silent', FIXTURE_CASE: fixtureCase },
+      loadExitFixture
+    );
+    assert.equal(run.code, 0);
+    assert.equal(run.stdout.trim().split('\n').at(-1), expected);
+  });
+}
 
 test('LOG_LEVEL=warn hides info records, and SQLite queries log no pool warning', async () => {
   const run = await runFixture({ NODE_ENV: 'production', LOG_LEVEL: 'warn' });
