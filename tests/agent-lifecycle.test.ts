@@ -154,6 +154,50 @@ test('destroy() leaves a database opened with initializeDatabase() to its caller
   }
 });
 
+test('destroy() keeps the persisted memories and context of a memory agent', async () => {
+  const first = await Agent.create({ name: 'persistent-memory', memory: true });
+  await first.addMemory('The user prefers metric units.');
+  await first.addMemory('The user lives in Lisbon.');
+  assert.equal((await first.listMemories()).length, 2);
+  assert.equal(first.getContext().length, 2);
+  await first.destroy();
+
+  const second = await Agent.create({ name: 'persistent-memory', memory: true });
+  try {
+    assert.deepEqual(
+      (await second.listMemories({ orderBy: 'createdAt', order: 'asc' })).map(
+        (memory) => memory.content
+      ),
+      ['The user prefers metric units.', 'The user lives in Lisbon.']
+    );
+    assert.equal(second.getContext().length, 2, 'the saved context is restored');
+  } finally {
+    await second.clearMemories();
+    await second.destroy();
+  }
+});
+
+test('clearing the context deletes memories only when asked to', async () => {
+  const agent = await Agent.create({ name: 'context-clearing', memory: true });
+  try {
+    await agent.addMemory('Remember the project codename.');
+    await agent.clearContext();
+    assert.equal(agent.getContext().length, 0);
+    assert.equal((await agent.listMemories()).length, 1, 'clearContext() keeps memories');
+
+    await agent.addMemory('Remember the release date.');
+    await agent.clearContext({ syncWithMemory: true });
+    assert.equal(agent.getContext().length, 0);
+    assert.equal((await agent.listMemories()).length, 0, 'syncWithMemory deletes memories');
+
+    await agent.addMemory('Remember the team name.');
+    assert.equal(await agent.clearMemories(), 1);
+    assert.equal(agent.getContext().length, 0, 'clearMemories() also clears the context');
+  } finally {
+    await agent.destroy();
+  }
+});
+
 test('a process exits by itself after agent.destroy()', async () => {
   const run = await runFixture({ NODE_ENV: 'production', LOG_LEVEL: 'info' });
   assert.equal(run.code, 0);

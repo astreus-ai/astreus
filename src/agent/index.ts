@@ -564,6 +564,8 @@ export class Agent extends BaseAgent implements IAgentWithModules {
    * Destroy agent resources and free memory.
    * Call this when the agent is no longer needed.
    * All cleanup operations are performed even if some fail.
+   * Persisted data (memories, saved context, tasks, graphs) is kept; delete memories
+   * explicitly with clearMemories(), deleteMemory() or clearAll().
    */
   async destroy(): Promise<void> {
     const cleanupErrors: Array<{ module: string; error: string }> = [];
@@ -582,10 +584,12 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     // Clear operation lock
     this.operationLock = null;
 
-    // Clear context if available
+    // Release the context: flush unsaved messages and dispose of the manager. Clearing it here
+    // would overwrite the saved context and, through the clear sync, delete persisted memories.
     if (this.modules.context) {
       try {
-        await this.clearContext();
+        await this.modules.context.saveToStorage();
+        await this.modules.context.dispose();
       } catch (error) {
         cleanupErrors.push({
           module: 'context',
@@ -600,7 +604,7 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     if (this.modules.memory) {
       try {
         // Call Memory.destroy() for proper cleanup
-        this.modules.memory.destroy();
+        await this.modules.memory.destroy();
       } catch (error) {
         cleanupErrors.push({
           module: 'memory',
@@ -1031,6 +1035,9 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     return this.getContextModule().compressContext();
   }
 
+  /**
+   * Clear the working context. Persisted memories are kept unless syncWithMemory is true.
+   */
   async clearContext(options?: { syncWithMemory?: boolean }): Promise<void> {
     await this.getContextModule().clearContext(options);
     this.sessionMessages = [];
@@ -2384,7 +2391,7 @@ export class Agent extends BaseAgent implements IAgentWithModules {
       // Memory module cleanup - call destroy() for proper cleanup
       this.logger.debug('Cleaning up Memory module on disable');
       try {
-        this.modules.memory.destroy();
+        await this.modules.memory.destroy();
       } catch (error) {
         moduleErrors.push({
           module: 'memory',

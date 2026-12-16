@@ -83,7 +83,7 @@ export class ContextManager implements IContextManager {
 
   /**
    * Register a callback for context clear events
-   * This allows the Agent to sync Memory when context is cleared
+   * This allows the Agent to sync Memory when context is cleared with syncWithMemory: true
    */
   onContextClear(callback: ContextClearCallback): void {
     this.onClearCallback = callback;
@@ -557,12 +557,14 @@ export class ContextManager implements IContextManager {
   /**
    * Clear all context
    * @param options - Optional settings for clearing context
-   * @param options.syncWithMemory - If true (default), notifies Memory to also clear. Set to false to clear only Context.
+   * @param options.syncWithMemory - If true, notifies Memory to also delete the agent's persisted
+   * memories. Defaults to false, so clearing the context never deletes memories unless asked to.
    */
   async clearContext(options?: { syncWithMemory?: boolean }): Promise<void> {
     // Wait for any pending operations to complete before clearing
     await this.pendingOperations;
 
+    const syncWithMemory = options?.syncWithMemory === true;
     const previousCount = this.messages.length;
     this.messages = [];
     this.isDirty = true;
@@ -572,7 +574,7 @@ export class ContextManager implements IContextManager {
 
     this.logger.info('Context cleared', {
       messagesRemoved: previousCount,
-      syncWithMemory: options?.syncWithMemory !== false,
+      syncWithMemory,
     });
 
     // Save cleared state to storage immediately
@@ -584,8 +586,8 @@ export class ContextManager implements IContextManager {
       });
     }
 
-    // Notify Memory module to also clear if syncWithMemory is enabled (default: true)
-    if (previousCount > 0 && options?.syncWithMemory !== false && this.onClearCallback) {
+    // Notify Memory module to also clear only when the caller explicitly opted in
+    if (previousCount > 0 && syncWithMemory && this.onClearCallback) {
       try {
         await this.onClearCallback();
       } catch (error) {
