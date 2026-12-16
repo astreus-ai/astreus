@@ -4,22 +4,58 @@ English | [简体中文](README.zh-Hans.md) | [日本語](README.ja.md)
 
 **Agents that delegate, remember, and finish the job.**
 
-Build AI agents in TypeScript that delegate to sub-agents, remember across sessions, run graph workflows and call MCP tools. Open source, npm install and go.
+Astreus AI is an open-source TypeScript framework for building AI agents that delegate to sub-agents, remember across sessions, run graph workflows and call MCP tools. It ships as a single npm package, [`@astreus-ai/astreus`](https://www.npmjs.com/package/@astreus-ai/astreus).
+
+[![npm version](https://img.shields.io/npm/v/@astreus-ai/astreus)](https://www.npmjs.com/package/@astreus-ai/astreus)
+[![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus)](https://www.npmjs.com/package/@astreus-ai/astreus)
+[![Node.js version](https://img.shields.io/node/v/@astreus-ai/astreus)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/github/license/astreus-ai/astreus)](LICENSE)
+[![GitHub Discussions](https://img.shields.io/badge/discussions-GitHub-blue?logo=github)](https://github.com/astreus-ai/astreus/discussions)
 
 [![Astreus AI demo](assets/astreus-demo.gif)](https://youtu.be/sQF-JJFfNZo)
 
 [Watch the full 4K demo on YouTube](https://youtu.be/sQF-JJFfNZo)
 
-[![npm version](https://badge.fury.io/js/@astreus-ai%2Fastreus.svg)](https://badge.fury.io/js/@astreus-ai%2Fastreus)
-[![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus.svg)](https://www.npmjs.com/package/@astreus-ai/astreus)
-[![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen)](https://nodejs.org/)
-[![code style: prettier](https://img.shields.io/badge/code_style-prettier-ff69b4.svg)](https://github.com/prettier/prettier)
-[![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+## Contents
 
-## Quick Start
+- [Features](#features)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [Current limitations](#current-limitations)
+- [Ecosystem](#ecosystem)
+- [Documentation](#documentation)
+- [Development](#development)
+- [Community](#community)
+- [Contributing](#contributing)
+- [License](#license)
 
-Scaffold a ready-to-run agent project:
+## Features
+
+- **[Agents](https://astreus.org/docs/framework/agent)**: `Agent.create()` stores the agent configuration in the database and returns the same agent by name on later runs. Agents answer with `ask()`, optionally streaming with `stream: true` and an `onChunk` callback.
+- **[Sub-agents](https://astreus.org/docs/framework/sub-agents)**: a coordinator hands work to specialist agents with `auto`, `manual` or `sequential` delegation, running them in parallel or in sequence.
+- **[Graph workflows](https://astreus.org/docs/framework/graph)**: task and agent nodes run as a dependency graph. Independent nodes can run in parallel up to `maxConcurrency`, with per-node and overall timeouts and token and cost usage per run.
+- **[Persistent memory](https://astreus.org/docs/framework/memory)**: per-agent memory that survives restarts, with text search and embedding-based similarity search.
+- **[Context management](https://astreus.org/docs/framework/context)**: optional automatic compression of long conversations with `summarize`, `selective` or `hybrid` strategies.
+- **[Tasks](https://astreus.org/docs/framework/task)**: create and execute tasks with file attachments (image, PDF, text, Markdown, code, JSON).
+- **[Plugins](https://astreus.org/docs/framework/plugin)**: register your own tools with typed parameters; the model calls them through function calling.
+- **[MCP](https://astreus.org/docs/framework/mcp)**: start Model Context Protocol servers as local processes and expose their tools to the agent.
+- **[Knowledge (RAG)](https://astreus.org/docs/framework/knowledge)**: ingest files or directories (including PDFs), chunk and embed them, and let the agent search them with a built-in tool. Uses PostgreSQL with pgvector.
+- **[Vision](https://astreus.org/docs/framework/vision)**: analyze and describe images, extract text from them, or attach images to a prompt.
+- **[Multiple providers](https://astreus.org/docs/framework/llm)**: OpenAI, Anthropic (Claude), Google Gemini and Ollama behind one API. The provider is picked from the model name, and OpenAI-compatible gateways work through `OPENAI_BASE_URL`.
+- **Storage and security**: persistence through knex on SQLite (default) or PostgreSQL, optional field-level encryption of sensitive data (AES-256-GCM), and typed error classes with type guards.
+
+## Requirements
+
+- Node.js 22 or newer.
+- An API key for at least one hosted provider, or a local [Ollama](https://ollama.com) server.
+- Nothing else for the default setup: data is stored in a local SQLite file. PostgreSQL is optional for the main database.
+- PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension only if you use the knowledge (RAG) feature.
+
+## Quick start
+
+Scaffold a ready-to-run agent project with [create-astreus-agent](https://github.com/astreus-ai/create-astreus-agent):
 
 ```bash
 npx @astreus-ai/create-astreus-agent my-agent
@@ -27,101 +63,176 @@ npx @astreus-ai/create-astreus-agent my-agent
 
 `npm create @astreus-ai/astreus-agent@latest my-agent` runs the same scaffolder.
 
-## Why Astreus AI
-
-- **[Sub-agents](https://astreus.org/docs/framework/sub-agents)**: a coordinator hands work to specialist agents with auto, manual or sequential delegation.
-- **[Graph workflows](https://astreus.org/docs/framework/graph)**: tasks run as a dependency graph, and independent nodes can run in parallel.
-- **[Persistent memory](https://astreus.org/docs/framework/memory)**: agents remember across sessions, stored in SQLite or PostgreSQL.
-- **[MCP](https://astreus.org/docs/framework/mcp)**: connect Model Context Protocol servers and their tools become available to the agent.
-- **[Multi-provider](https://astreus.org/docs/framework/llm)**: OpenAI, Claude, Gemini and Ollama behind one API, so switching models does not change your code.
-
-## Requirements
-
-Node.js 22+. Memory runs on SQLite or PostgreSQL; knowledge (RAG) needs PostgreSQL with pgvector.
-
-## Installation
+Or add the framework to an existing project:
 
 ```bash
 npm install @astreus-ai/astreus
 ```
 
-## Basic Usage
+## Usage
 
-```javascript
+Astreus reads its configuration from environment variables and does not load a `.env` file on its own. Export the variables in your shell, start Node.js with `--env-file=.env`, or load them with a package such as `dotenv`.
+
+### Your first agent
+
+```ts
 import { Agent } from '@astreus-ai/astreus';
 
 const agent = await Agent.create({
   name: 'Assistant',
   model: 'gpt-4o',
-  memory: true
+  systemPrompt: 'You are a concise, helpful assistant.',
 });
 
-const response = await agent.ask('How can you help me?');
+const reply = await agent.ask('What can you help me with?');
+console.log(reply);
+
+// Release database connections and other resources so the process can exit.
+await agent.destroy();
 ```
 
-## Core Features
+Save it as `index.mjs`, put `OPENAI_API_KEY=...` in `.env` and run `node --env-file=.env index.mjs`.
 
-- **Sub-Agents**: Intelligent task delegation with specialized agent coordination, hierarchical workflows, and LLM-powered assignment
-- **Advanced Memory System**: Per-agent persistent memory with automatic context integration and vector search capabilities
-- **Task Orchestration**: Structured task execution with status tracking, dependency management, and streaming support
-- **Graph Workflows**: Complex workflow orchestration with conditional execution, parallel processing, and sub-agent integration
-- **MCP Integration**: Model Context Protocol support for seamless external tool and service connections
-- **Plugin System**: Extensible tool integration with JSON schema validation and automatic LLM function calling
-- **Vision Processing**: Built-in image analysis and document processing capabilities for multimodal interactions
-- **Knowledge Base**: RAG integration with document chunking, vector embeddings, and similarity search
-- **Multi-LLM Integration**: Unified interface for OpenAI, Claude, Gemini, and Ollama with automatic model routing
+### Sub-agents
 
-## Examples
+```ts
+import { Agent } from '@astreus-ai/astreus';
 
-Runnable projects live in the [examples repository](https://github.com/astreus-ai/examples).
+const researcher = await Agent.create({
+  name: 'Researcher',
+  model: 'gpt-4o',
+  systemPrompt: 'You research topics and report the key facts.',
+});
 
-### Beginner
+const writer = await Agent.create({
+  name: 'Writer',
+  model: 'gpt-4o',
+  systemPrompt: 'You turn research notes into clear prose.',
+});
 
-| Example | Description |
+const lead = await Agent.create({
+  name: 'Lead',
+  model: 'gpt-4o',
+  subAgents: [researcher, writer],
+});
+
+const report = await lead.ask('Research recent trends in renewable energy and write a short summary', {
+  useSubAgents: true,
+  delegation: 'auto',
+  coordination: 'sequential',
+});
+console.log(report);
+```
+
+### Graph workflows
+
+```ts
+import { Agent, Graph } from '@astreus-ai/astreus';
+
+const agent = await Agent.create({ name: 'Planner', model: 'gpt-4o' });
+const graph = new Graph({ name: 'research-pipeline', maxConcurrency: 2 }, agent);
+
+const research = graph.addTaskNode({ name: 'Research', prompt: 'List three facts about the Moon' });
+const summary = graph.addTaskNode({
+  name: 'Summary',
+  prompt: 'Summarize the facts in one paragraph',
+  dependencies: [research],
+});
+
+const result = await graph.run();
+console.log(result.success, result.results[summary]);
+```
+
+`dependencies` takes node IDs returned by `addTaskNode()`; `dependsOn` takes node names instead.
+
+### Custom tools and MCP servers
+
+```ts
+import { Agent } from '@astreus-ai/astreus';
+import type { PluginDefinition, ToolDefinition } from '@astreus-ai/astreus';
+
+const agent = await Agent.create({ name: 'Helper', model: 'gpt-4o' });
+
+const weatherTool: ToolDefinition = {
+  name: 'get_weather',
+  description: 'Get the current weather for a city',
+  parameters: {
+    city: { name: 'city', type: 'string', description: 'City name', required: true },
+  },
+  handler: async ({ city }) => ({ success: true, data: { city, temperature: 22 } }),
+};
+
+const weatherPlugin: PluginDefinition = {
+  name: 'weather',
+  version: '1.0.0',
+  description: 'Weather lookup tools',
+  tools: [weatherTool],
+};
+await agent.registerPlugin(weatherPlugin);
+
+// MCP servers are started as local processes from a command and its arguments.
+await agent.addMCPServers([
+  {
+    name: 'filesystem',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', process.cwd()],
+  },
+]);
+
+console.log(await agent.ask("What's the weather in Tokyo?"));
+```
+
+More complete, runnable projects live in the [examples repository](https://github.com/astreus-ai/examples).
+
+### Models
+
+Pass any supported model ID as `model`. The framework routes it to the right provider. To list what the installed version supports:
+
+```ts
+import { getSupportedModelsList, getModelsByProvider } from '@astreus-ai/astreus';
+
+console.log(getSupportedModelsList());
+console.log(getModelsByProvider('claude')); // 'openai' | 'claude' | 'gemini' | 'ollama'
+```
+
+## Configuration
+
+All settings are environment variables. [`.env.example`](.env.example) lists them with comments.
+
+| Variable | Purpose |
+|----------|---------|
+| `DB_URL` | Main database. Defaults to `sqlite://./astreus.db`; use `postgresql://user:password@host:5432/db` for PostgreSQL. |
+| `KNOWLEDGE_DB_URL` | PostgreSQL database with pgvector, required only for knowledge (RAG). |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL` | OpenAI, or an OpenAI-compatible gateway through the base URL. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` | Anthropic (Claude). |
+| `GEMINI_API_KEY` | Google Gemini. |
+| `OLLAMA_BASE_URL` | Ollama server, for example `http://localhost:11434`. |
+| `OPENAI_VISION_API_KEY`, `OPENAI_EMBEDDING_API_KEY`, `ANTHROPIC_VISION_API_KEY`, `GEMINI_VISION_API_KEY`, `GEMINI_EMBEDDING_API_KEY` | Optional dedicated keys for vision and embedding calls. The matching `*_BASE_URL` variables are in `.env.example`. |
+| `ENCRYPTION_ENABLED`, `ENCRYPTION_MASTER_KEY`, `ENCRYPTION_ALGORITHM` | Field-level encryption of sensitive data. Off unless `ENCRYPTION_ENABLED=true`, which then requires a master key (for example from `openssl rand -hex 32`). The algorithm defaults to `aes-256-gcm`. |
+| `LOG_LEVEL` | `debug`, `info` (default), `warn`, `error` or `silent`. |
+
+## Current limitations
+
+- **Schedules are not executed.** Task nodes accept a `schedule` string (for example `daily@07:00` or `after:5s`) and `parseScheduleString()` parses it, but `graph.run()` does not wait for or trigger on schedules. Nodes run in dependency order when you call `run()`.
+- **Edge conditions are not evaluated.** `graph.addEdge(from, to, condition)` stores the condition with the graph, but every edge is treated as a plain dependency.
+- **Knowledge needs PostgreSQL.** The knowledge (RAG) store uses pgvector and its own `KNOWLEDGE_DB_URL`, separate from the main database.
+
+## Ecosystem
+
+| Project | Description |
 |---------|-------------|
-| [your-first-agent](https://github.com/astreus-ai/examples/tree/main/your-first-agent) | Create your first AI agent |
-| [agent-with-memory](https://github.com/astreus-ai/examples/tree/main/agent-with-memory) | Add persistent memory to agents |
-| [agent-with-knowledge](https://github.com/astreus-ai/examples/tree/main/agent-with-knowledge) | Integrate knowledge bases |
-| [agent-with-vision](https://github.com/astreus-ai/examples/tree/main/agent-with-vision) | Enable vision capabilities |
+| [astreus](https://github.com/astreus-ai/astreus) | The framework, published as [`@astreus-ai/astreus`](https://www.npmjs.com/package/@astreus-ai/astreus). |
+| [astreus-cli](https://github.com/astreus-ai/astreus-cli) | Interactive terminal chat built on the framework, published as [`@astreus-ai/astreus-cli`](https://www.npmjs.com/package/@astreus-ai/astreus-cli). |
+| [create-astreus-agent](https://github.com/astreus-ai/create-astreus-agent) | Project scaffolder, published as [`@astreus-ai/create-astreus-agent`](https://www.npmjs.com/package/@astreus-ai/create-astreus-agent). |
+| [examples](https://github.com/astreus-ai/examples) | Runnable example projects. |
 
-### Intermediate
+## Documentation
 
-| Example | Description |
-|---------|-------------|
-| [basic-graphs](https://github.com/astreus-ai/examples/tree/main/basic-graphs) | Build basic workflow graphs |
-| [sub-agents-basic](https://github.com/astreus-ai/examples/tree/main/sub-agents-basic) | Work with sub-agents |
-| [task-attachments](https://github.com/astreus-ai/examples/tree/main/task-attachments) | Handle task attachments |
-| [custom-plugins](https://github.com/astreus-ai/examples/tree/main/custom-plugins) | Create custom plugins |
-| [agent-persistence](https://github.com/astreus-ai/examples/tree/main/agent-persistence) | Persist agent state |
+- [Documentation](https://astreus.org/docs)
+- [Quickstart](https://astreus.org/docs/framework/quickstart)
+- [Examples guide](https://astreus.org/docs/examples)
 
-### Advanced
-
-| Example | Description |
-|---------|-------------|
-| [complex-workflows](https://github.com/astreus-ai/examples/tree/main/complex-workflows) | Build complex multi-step workflows |
-| [graph-sub-agents](https://github.com/astreus-ai/examples/tree/main/graph-sub-agents) | Combine graphs with sub-agents |
-| [sub-agents-advanced](https://github.com/astreus-ai/examples/tree/main/sub-agents-advanced) | Advanced sub-agent patterns |
-| [scheduled-workflows](https://github.com/astreus-ai/examples/tree/main/scheduled-workflows) | Schedule and automate workflows |
-| [context-compression](https://github.com/astreus-ai/examples/tree/main/context-compression) | Optimize context usage |
-| [mcp-integration](https://github.com/astreus-ai/examples/tree/main/mcp-integration) | Model Context Protocol integration |
-
-## 📖 Documentation
-
-For detailed documentation and advanced features, visit:
-- [Official Documentation](https://astreus.org/docs)
-- [Examples](https://astreus.org/docs/examples)
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add some amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-### Before you open a PR
+## Development
 
 The project needs Node.js 22 or newer. Run these from the repository root; after `npm install`, they are the checks `prepublishOnly` runs before every `npm publish`:
 
@@ -136,12 +247,22 @@ npm run build          # build dist/ with tsup
 
 The PostgreSQL cases in `tests/database.test.ts` start a private, throwaway PostgreSQL server and are reported as skipped when no PostgreSQL binaries are found. They look in the usual PostgreSQL 17 install paths, then in `pg_config --bindir`. To use another install, set `ASTREUS_TEST_PG_BIN` to the directory that holds `initdb` and `pg_ctl`, for example `ASTREUS_TEST_PG_BIN=/usr/lib/postgresql/17/bin npm test`.
 
-## 📄 License
+## Community
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+- Questions, ideas and show-and-tell: [GitHub Discussions](https://github.com/astreus-ai/astreus/discussions)
+- Bug reports and feature requests: [GitHub Issues](https://github.com/astreus-ai/astreus/issues)
 
-## 📬 Contact
+## Contributing
 
-Astreus AI Team - [https://astreus.org](https://astreus.org)
+Contributions are welcome.
 
-Project Link: [https://github.com/astreus-ai/astreus](https://github.com/astreus-ai/astreus)
+1. Fork the repository and create a branch from `main`.
+2. Make your change, with tests where it makes sense.
+3. Run the checks from [Development](#development).
+4. Open a pull request that explains what changed and why.
+
+For larger changes, start a thread in [Discussions](https://github.com/astreus-ai/astreus/discussions) first so the approach can be agreed before you write the code.
+
+## License
+
+[MIT](LICENSE)
