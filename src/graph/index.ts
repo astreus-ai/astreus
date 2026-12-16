@@ -550,37 +550,65 @@ export class Graph implements IAgentModule {
       ...options,
     };
 
-    // Set up overall graph timeout with Promise-based rejection
-    // Store reject function with proper cleanup to prevent memory leak
-    let timeoutReject: ((error: Error) => void) | null = null;
-    let timeoutResolved = false;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutReject = (error: Error) => {
-        if (!timeoutResolved) {
-          timeoutResolved = true;
-          reject(error);
-        }
-      };
+    // Overall graph timeout. It resolves (never rejects) so the execution loop can stop
+    // waiting, settle what is still running and return through the normal cleanup path.
+    let graphTimedOut = false;
+    // Set when the loop itself fails (for example a stalled graph); the graph then fails.
+    let graphError: string | undefined;
+    const graphTimeoutMessage = `Graph execution timed out after ${schedulingOptions.timeout}ms`;
+    const graphTimeout = new Promise<void>((resolve) => {
+      this.overallTimeoutId = setTimeout(() => {
+        graphTimedOut = true;
+        this.log('error', graphTimeoutMessage);
+        resolve();
+      }, schedulingOptions.timeout);
     });
-    this.overallTimeoutId = setTimeout(() => {
-      this.graph.status = 'failed';
-      this.log('error', `Graph execution timed out after ${schedulingOptions.timeout}ms`);
-      if (timeoutReject && !timeoutResolved) {
-        timeoutReject(new Error(`Graph execution timed out after ${schedulingOptions.timeout}ms`));
-      }
-    }, schedulingOptions.timeout);
-
-    // Cleanup function to mark timeout as resolved and prevent memory leak
-    const markTimeoutResolved = () => {
-      timeoutResolved = true;
-    };
 
     // Clear any existing node timeouts from previous runs
     this.activeNodeTimeouts.clear();
 
-    try {
-      // Ultra-simplified scheduler - no complex schedule calculation needed
+    // Settlement of every node that is currently executing, keyed by node id. The loop waits
+    // on these instead of polling, so a long-running node never counts against any budget.
+    const running = new Map<string, Promise<void>>();
+    // Set once the loop has given up on running nodes (graph timeout or stall). Their late
+    // outcomes are then ignored so they cannot change a result run() already returned.
+    let abandoned = false;
+    // Nodes this run still has to start or skip, in topological order.
+    let pending: GraphNode[] = [];
 
+    const failNode = async (node: GraphNode, errorMessage: string): Promise<void> => {
+      errors[node.id] = errorMessage;
+      node.status = 'failed';
+      node.error = errorMessage;
+      failedNodes++;
+      this.log('error', `Node ${node.name} failed: ${errorMessage}`, node.id);
+
+      // Notify state change: node failed (wrapped to prevent unhandled rejection)
+      try {
+        await this.notifyStateChange({
+          type: 'node_failed',
+          nodeId: node.id,
+          nodeName: node.name,
+          graphId: this.graph.id,
+          status: 'failed',
+          error: errorMessage,
+          timestamp: new Date(),
+        });
+      } catch (notifyError) {
+        this.log(
+          'warn',
+          `Failed to notify state change for failed node ${node.name}: ${notifyError instanceof Error ? notifyError.message : 'Unknown error'}`,
+          node.id
+        );
+      }
+    };
+
+    const skipNode = (node: GraphNode, reason: string): void => {
+      node.status = 'skipped';
+      this.log('warn', `Node ${node.name} skipped ${reason}`, node.id);
+    };
+
+    try {
       const sortedNodes = this.topologicalSort();
       this.log(
         'debug',
@@ -588,305 +616,159 @@ export class Graph implements IAgentModule {
       );
 
       const maxConcurrency = this.graph.config.maxConcurrency ?? 1;
-      const executing = new Set<string>();
-      let currentIndex = 0;
+
+      // Every node that did not complete in an earlier run executes again. Reset its stale
+      // status first so an old 'failed' or 'skipped' does not skip its dependants this run.
+      pending = sortedNodes.filter((n) => n.status !== 'completed');
+      for (const node of pending) {
+        node.status = 'pending';
+        node.error = undefined;
+      }
 
       // Find the last PENDING node for streaming (skip already completed nodes)
-      const pendingNodes = sortedNodes.filter((n) => n.status !== 'completed');
-      const lastNode = pendingNodes[pendingNodes.length - 1];
+      const lastNode = pending[pending.length - 1];
       const shouldStreamLastNode = options?.stream && lastNode?.type === 'task';
 
-      // Wrap execution loop in a Promise that can race with timeout
-      const executionPromise = (async () => {
-        // Prevent infinite loops with max iterations guard
-        const MAX_ITERATIONS = sortedNodes.length * 2 + 100; // Allow extra iterations for async processing
-        let iterations = 0;
+      const runNode = async (node: GraphNode): Promise<void> => {
+        // Determine timeout based on whether node uses sub-agents
+        // SubAgent nodes need longer timeout to accommodate delegation + execution phases
+        const usesSubAgents = this.shouldUseSubAgents(node);
+        const effectiveNodeTimeout = usesSubAgents
+          ? schedulingOptions.subAgentNodeTimeout
+          : schedulingOptions.nodeTimeout;
+        const streamNode = Boolean(shouldStreamLastNode && node.id === lastNode.id);
 
-        while (
-          (currentIndex < sortedNodes.length || executing.size > 0) &&
-          iterations < MAX_ITERATIONS
-        ) {
-          iterations++;
-          // Start new nodes if we have capacity
-          while (executing.size < maxConcurrency && currentIndex < sortedNodes.length) {
-            const node = sortedNodes[currentIndex];
-
-            // Skip already completed nodes
-            if (node.status === 'completed') {
-              currentIndex++;
-              continue;
-            }
-
-            // Check if node is ready to execute (dependencies only in ultra-simplified mode)
-            if (this.areDependenciesCompleted(node)) {
-              this.log(
-                'debug',
-                `Node ${node.name} ready to execute - all dependencies completed`,
-                node.id
-              );
-              executing.add(node.id);
-
-              // Determine timeout based on whether node uses sub-agents
-              // SubAgent nodes need longer timeout to accommodate delegation + execution phases
-              const usesSubAgents = this.shouldUseSubAgents(node);
-              const effectiveNodeTimeout = usesSubAgents
-                ? schedulingOptions.subAgentNodeTimeout
-                : schedulingOptions.nodeTimeout;
-
-              // Set up node timeout with proper state change notification
-              const nodeTimeoutId = setTimeout(async () => {
-                if (executing.has(node.id)) {
-                  errors[node.id] = `Node execution timed out after ${effectiveNodeTimeout}ms`;
-                  node.status = 'failed';
-                  node.error = `Node execution timed out after ${effectiveNodeTimeout}ms`;
-                  failedNodes++;
-                  executing.delete(node.id);
-                  this.activeNodeTimeouts.delete(node.id);
-                  this.log(
-                    'error',
-                    `Node ${node.name} timed out after ${effectiveNodeTimeout}ms${usesSubAgents ? ' (sub-agent node)' : ''}`,
-                    node.id
-                  );
-
-                  // Notify state change: node timed out (wrapped to prevent unhandled rejection)
-                  try {
-                    await this.notifyStateChange({
-                      type: 'node_failed',
-                      nodeId: node.id,
-                      nodeName: node.name,
-                      graphId: this.graph.id,
-                      status: 'failed',
-                      error: `Node execution timed out after ${effectiveNodeTimeout}ms`,
-                      timestamp: new Date(),
-                    });
-                  } catch (notifyError) {
-                    this.log(
-                      'warn',
-                      `Failed to notify state change for timed out node ${node.name}: ${notifyError instanceof Error ? notifyError.message : 'Unknown error'}`,
-                      node.id
-                    );
-                  }
-                }
-              }, effectiveNodeTimeout);
-              this.activeNodeTimeouts.set(node.id, nodeTimeoutId);
-
-              // Special handling for last node with streaming
-              if (shouldStreamLastNode && node.id === lastNode.id) {
-                this.executeNode(node, true, options?.onChunk, options?.onToolCall) // Pass stream=true and onChunk for last node
-                  .then(async (result) => {
-                    // Complete context persistence before dependants can start.
-                    await this.saveResponseToMemory(node, result);
-                    const timeoutId = this.activeNodeTimeouts.get(node.id);
-                    if (timeoutId) {
-                      clearTimeout(timeoutId);
-                      this.activeNodeTimeouts.delete(node.id);
-                    }
-                    results[node.id] = result;
-                    node.status = 'completed';
-                    node.result = JSON.stringify(result);
-
-                    // Only this execution's usage belongs to this node result.
-                    node.usage = undefined;
-                    if (result.type === 'task' && result.usage) {
-                      node.usage = {
-                        promptTokens: result.usage.promptTokens,
-                        completionTokens: result.usage.completionTokens,
-                        totalTokens: result.usage.totalTokens,
-                        cost: result.usage.cost,
-                        model: result.model,
-                      };
-                    }
-
-                    completedNodes++;
-                    executing.delete(node.id);
-                    this.log('info', `Node ${node.name} completed (streamed)`, node.id);
-
-                    // Notify state change: node completed
-                    await this.notifyStateChange({
-                      type: 'node_completed',
-                      nodeId: node.id,
-                      nodeName: node.name,
-                      graphId: this.graph.id,
-                      status: 'completed',
-                      result: node.result,
-                      usage: node.usage,
-                      timestamp: new Date(),
-                    });
-                  })
-                  .catch(async (error) => {
-                    const timeoutId = this.activeNodeTimeouts.get(node.id);
-                    if (timeoutId) {
-                      clearTimeout(timeoutId);
-                      this.activeNodeTimeouts.delete(node.id);
-                    }
-                    const errorMessage = error instanceof Error ? error.message : String(error);
-                    errors[node.id] = errorMessage;
-                    node.status = 'failed';
-                    node.error = errorMessage;
-                    failedNodes++;
-                    executing.delete(node.id);
-                    this.log('error', `Node ${node.name} failed: ${errorMessage}`, node.id);
-
-                    // Notify state change: node failed (wrapped to prevent unhandled rejection)
-                    try {
-                      await this.notifyStateChange({
-                        type: 'node_failed',
-                        nodeId: node.id,
-                        nodeName: node.name,
-                        graphId: this.graph.id,
-                        status: 'failed',
-                        error: errorMessage,
-                        timestamp: new Date(),
-                      });
-                    } catch (notifyError) {
-                      this.log(
-                        'warn',
-                        `Failed to notify state change for failed node ${node.name}: ${notifyError instanceof Error ? notifyError.message : 'Unknown error'}`,
-                        node.id
-                      );
-                    }
-                  });
-              } else {
-                this.executeNode(node, false, options?.onChunk, options?.onToolCall)
-                  .then(async (result) => {
-                    // Complete context persistence before dependants can start.
-                    await this.saveResponseToMemory(node, result);
-                    const timeoutId = this.activeNodeTimeouts.get(node.id);
-                    if (timeoutId) {
-                      clearTimeout(timeoutId);
-                      this.activeNodeTimeouts.delete(node.id);
-                    }
-                    results[node.id] = result;
-                    node.status = 'completed';
-                    node.result = JSON.stringify(result);
-
-                    // Only this execution's usage belongs to this node result.
-                    node.usage = undefined;
-                    if (result.type === 'task' && result.usage) {
-                      node.usage = {
-                        promptTokens: result.usage.promptTokens,
-                        completionTokens: result.usage.completionTokens,
-                        totalTokens: result.usage.totalTokens,
-                        cost: result.usage.cost,
-                        model: result.model,
-                      };
-                    }
-
-                    completedNodes++;
-                    executing.delete(node.id);
-                    this.log('info', `Node ${node.name} completed`, node.id);
-
-                    // Notify state change: node completed
-                    await this.notifyStateChange({
-                      type: 'node_completed',
-                      nodeId: node.id,
-                      nodeName: node.name,
-                      graphId: this.graph.id,
-                      status: 'completed',
-                      result: node.result,
-                      usage: node.usage,
-                      timestamp: new Date(),
-                    });
-                  })
-                  .catch(async (error) => {
-                    const timeoutId = this.activeNodeTimeouts.get(node.id);
-                    if (timeoutId) {
-                      clearTimeout(timeoutId);
-                      this.activeNodeTimeouts.delete(node.id);
-                    }
-                    const errorMessage = error instanceof Error ? error.message : String(error);
-                    errors[node.id] = errorMessage;
-                    node.status = 'failed';
-                    node.error = errorMessage;
-                    failedNodes++;
-                    executing.delete(node.id);
-                    this.log('error', `Node ${node.name} failed: ${errorMessage}`, node.id);
-
-                    // Notify state change: node failed (wrapped to prevent unhandled rejection)
-                    try {
-                      await this.notifyStateChange({
-                        type: 'node_failed',
-                        nodeId: node.id,
-                        nodeName: node.name,
-                        graphId: this.graph.id,
-                        status: 'failed',
-                        error: errorMessage,
-                        timestamp: new Date(),
-                      });
-                    } catch (notifyError) {
-                      this.log(
-                        'warn',
-                        `Failed to notify state change for failed node ${node.name}: ${notifyError instanceof Error ? notifyError.message : 'Unknown error'}`,
-                        node.id
-                      );
-                    }
-                  });
-              }
-              currentIndex++;
-            } else {
-              // Node not ready (dependencies not completed)
-              break;
-            }
-          }
-
-          // Wait a bit before checking again
-          if (executing.size > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-
-          // Skip nodes that have failed dependencies (not running/pending ones)
-          while (
-            currentIndex < sortedNodes.length &&
-            this.hasFailedDependencies(sortedNodes[currentIndex])
-          ) {
-            const node = sortedNodes[currentIndex];
-            node.status = 'skipped';
-
-            // Debug: show which dependencies failed
-            const failedDeps = node.dependencies.filter((depId) => {
-              const depNode = this.graph.nodes.find((n) => n.id === depId);
-              return depNode?.status === 'failed';
-            });
-
+        let timedOut = false;
+        const nodeTimeout = new Promise<never>((_, reject) => {
+          const timeoutId = setTimeout(() => {
+            timedOut = true;
             this.log(
-              'warn',
-              `Node ${node.name} skipped due to failed dependencies: ${failedDeps
-                .map((id) => {
-                  const depNode = this.graph.nodes.find((n) => n.id === id);
-                  return `${depNode?.name || id}(${depNode?.status || 'unknown'})`;
-                })
-                .join(', ')}`,
+              'error',
+              `Node ${node.name} timed out after ${effectiveNodeTimeout}ms${usesSubAgents ? ' (sub-agent node)' : ''}`,
               node.id
             );
-            currentIndex++;
+            reject(new Error(`Node execution timed out after ${effectiveNodeTimeout}ms`));
+          }, effectiveNodeTimeout);
+          this.activeNodeTimeouts.set(node.id, timeoutId);
+        });
+
+        const execution = this.executeNode(
+          node,
+          streamNode,
+          options?.onChunk,
+          options?.onToolCall
+        ).then(async (result) => {
+          // Complete context persistence before dependants can start, unless the node has
+          // already been settled as timed out or abandoned.
+          if (!timedOut && !abandoned) {
+            await this.saveResponseToMemory(node, result);
+          }
+          return result;
+        });
+
+        try {
+          const result = await Promise.race([execution, nodeTimeout]);
+          if (abandoned) return;
+
+          results[node.id] = result;
+          node.status = 'completed';
+          node.result = JSON.stringify(result);
+
+          // Only this execution's usage belongs to this node result.
+          node.usage = undefined;
+          if (result.type === 'task' && result.usage) {
+            node.usage = {
+              promptTokens: result.usage.promptTokens,
+              completionTokens: result.usage.completionTokens,
+              totalTokens: result.usage.totalTokens,
+              cost: result.usage.cost,
+              model: result.model,
+            };
+          }
+
+          completedNodes++;
+          this.log(
+            'info',
+            `Node ${node.name} completed${streamNode ? ' (streamed)' : ''}`,
+            node.id
+          );
+
+          // Notify state change: node completed
+          await this.notifyStateChange({
+            type: 'node_completed',
+            nodeId: node.id,
+            nodeName: node.name,
+            graphId: this.graph.id,
+            status: 'completed',
+            result: node.result,
+            usage: node.usage,
+            timestamp: new Date(),
+          });
+        } catch (error) {
+          if (abandoned) return;
+          await failNode(node, error instanceof Error ? error.message : String(error));
+        } finally {
+          const timeoutId = this.activeNodeTimeouts.get(node.id);
+          if (timeoutId) {
+            clearTimeout(timeoutId);
+            this.activeNodeTimeouts.delete(node.id);
+          }
+          running.delete(node.id);
+        }
+      };
+
+      while (pending.length > 0 || running.size > 0) {
+        // One pass over the waiting nodes in topological order: skip the ones whose
+        // dependencies failed or were skipped, start the ready ones while there is capacity.
+        let progressed = false;
+        for (const node of [...pending]) {
+          if (this.hasFailedDependencies(node)) {
+            const failedDeps = node.dependencies
+              .map((depId) => this.graph.nodes.find((n) => n.id === depId))
+              .filter(
+                (dep): dep is GraphNode => dep?.status === 'failed' || dep?.status === 'skipped'
+              )
+              .map((dep) => `${dep.name}(${dep.status})`);
+            skipNode(node, `due to failed dependencies: ${failedDeps.join(', ')}`);
+            pending = pending.filter((n) => n !== node);
+            progressed = true;
+            continue;
+          }
+
+          if (running.size < maxConcurrency && this.areDependenciesCompleted(node)) {
+            this.log(
+              'debug',
+              `Node ${node.name} ready to execute - all dependencies completed`,
+              node.id
+            );
+            pending = pending.filter((n) => n !== node);
+            // Register the settlement before the node starts so the loop can await it.
+            running.set(node.id, runNode(node));
+            progressed = true;
           }
         }
 
-        // Check if we hit the max iterations limit
-        if (iterations >= MAX_ITERATIONS) {
+        if (running.size > 0) {
+          // Wait for the next node to settle (or the graph timeout) before re-evaluating.
+          await Promise.race([...running.values(), graphTimeout]);
+          if (graphTimedOut) break;
+          continue;
+        }
+
+        // Nothing is running and nothing could start or be skipped: the remaining nodes
+        // wait on dependencies that will never complete.
+        if (!progressed && pending.length > 0) {
           throw new Error(
-            'Graph execution exceeded max iterations - possible infinite loop detected'
+            `Graph execution stalled: ${pending.map((n) => n.name).join(', ')} cannot run because their dependencies never complete`
           );
         }
-      })();
-
-      // Race execution against timeout
-      await Promise.race([executionPromise, timeoutPromise]);
-
-      // Mark timeout as resolved to prevent memory leak from pending promise
-      markTimeoutResolved();
-
-      this.graph.status = failedNodes > 0 ? 'failed' : 'completed';
+      }
     } catch (error) {
-      // Mark timeout as resolved even on error to prevent memory leak
-      markTimeoutResolved();
-      this.graph.status = 'failed';
-      this.log(
-        'error',
-        `Graph execution failed: ${error instanceof Error ? error.message : 'Unknown error'}`
-      );
+      graphError = error instanceof Error ? error.message : 'Unknown error';
+      this.log('error', `Graph execution failed: ${graphError}`);
     } finally {
-      // Clean up all timeouts
+      // Give up on anything still in flight, then clean up all timeouts.
+      abandoned = true;
       if (this.overallTimeoutId) {
         clearTimeout(this.overallTimeoutId);
         this.overallTimeoutId = null;
@@ -897,6 +779,20 @@ export class Graph implements IAgentModule {
       }
       this.activeNodeTimeouts.clear();
     }
+
+    // Settle what the loop left behind so no node stays 'running' or 'pending' after run().
+    const unfinishedReason = graphTimedOut ? graphTimeoutMessage : graphError;
+    const unfinished = this.graph.nodes.filter((node) => running.has(node.id));
+    running.clear();
+    for (const node of unfinished) {
+      await failNode(node, unfinishedReason ?? 'Graph execution ended before the node finished');
+    }
+    for (const node of pending) {
+      skipNode(node, graphTimedOut ? 'because the graph timed out' : 'because the graph stopped');
+    }
+
+    this.graph.status =
+      failedNodes > 0 || graphTimedOut || graphError !== undefined ? 'failed' : 'completed';
 
     this.graph.completedAt = new Date();
     const duration = this.graph.startedAt
@@ -1336,10 +1232,11 @@ export class Graph implements IAgentModule {
     });
   }
 
+  /** A skipped dependency never completes either, so skipping propagates down the chain. */
   private hasFailedDependencies(node: GraphNode): boolean {
     return node.dependencies.some((depId) => {
       const depNode = this.graph.nodes.find((n) => n.id === depId);
-      return depNode?.status === 'failed';
+      return depNode?.status === 'failed' || depNode?.status === 'skipped';
     });
   }
 
