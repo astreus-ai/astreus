@@ -4,22 +4,59 @@
 
 **委任し、記憶し、仕事をやり遂げるエージェント。**
 
-TypeScript で AI エージェントを構築できます。サブエージェントへの委任、セッションをまたいだ記憶、グラフワークフローの実行、MCP ツールの呼び出しに対応。オープンソースで、npm install するだけで始められます。
+Astreus AI は、サブエージェントへの委任、セッションをまたいだ記憶、グラフワークフローの実行、MCP ツールの呼び出しができる AI エージェントを構築するための、オープンソースの TypeScript フレームワークです。単一の npm パッケージ [`@astreus-ai/astreus`](https://www.npmjs.com/package/@astreus-ai/astreus) として提供されています。
+
+[![npm version](https://img.shields.io/npm/v/@astreus-ai/astreus)](https://www.npmjs.com/package/@astreus-ai/astreus)
+[![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus)](https://www.npmjs.com/package/@astreus-ai/astreus)
+[![Node.js version](https://img.shields.io/node/v/@astreus-ai/astreus)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/github/license/astreus-ai/astreus)](LICENSE)
+[![GitHub Discussions](https://img.shields.io/badge/discussions-GitHub-blue?logo=github)](https://github.com/astreus-ai/astreus/discussions)
 
 [![Astreus AI デモ](assets/astreus-demo.gif)](https://youtu.be/sQF-JJFfNZo)
 
 [YouTube で 4K の完全版デモを見る](https://youtu.be/sQF-JJFfNZo)
 
-[![npm version](https://badge.fury.io/js/@astreus-ai%2Fastreus.svg)](https://badge.fury.io/js/@astreus-ai%2Fastreus)
-[![npm downloads](https://img.shields.io/npm/dm/@astreus-ai/astreus.svg)](https://www.npmjs.com/package/@astreus-ai/astreus)
-[![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen)](https://nodejs.org/)
-[![code style: prettier](https://img.shields.io/badge/code_style-prettier-ff69b4.svg)](https://github.com/prettier/prettier)
-[![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+## 目次
+
+- [機能](#機能)
+- [動作要件](#動作要件)
+- [クイックスタート](#クイックスタート)
+- [使い方](#使い方)
+- [設定](#設定)
+- [現在の制限事項](#現在の制限事項)
+- [エコシステム](#エコシステム)
+- [ドキュメント](#ドキュメント)
+- [開発](#開発)
+- [コミュニティ](#コミュニティ)
+- [セキュリティ](#セキュリティ)
+- [コントリビューション](#コントリビューション)
+- [ライセンス](#ライセンス)
+
+## 機能
+
+- **[エージェント](https://astreus.org/ja/docs/framework/agent)**：`Agent.create()` はエージェントの設定をデータベースに保存し、以降の実行では同じ名前のエージェントを返します。エージェントは `ask()` で応答し、`stream: true` と `onChunk` コールバックでストリーミングすることもできます。
+- **[サブエージェント](https://astreus.org/ja/docs/framework/sub-agents)**：コーディネーターが `auto`、`manual`、`sequential` のいずれかの委任方式で専門エージェントに仕事を渡し、並列または順番に実行します。
+- **[グラフワークフロー](https://astreus.org/ja/docs/framework/graph)**：タスクノードとエージェントノードを依存関係グラフとして実行します。互いに独立したノードは `maxConcurrency` まで並列に実行でき、ノードごとと全体のタイムアウト、実行ごとのトークン使用量とコストを扱えます。
+- **[永続メモリ](https://astreus.org/ja/docs/framework/memory)**：再起動後も残るエージェントごとのメモリ。テキスト検索と埋め込みによる類似度検索に対応しています。
+- **[コンテキスト管理](https://astreus.org/ja/docs/framework/context)**：長い会話を `summarize`、`selective`、`hybrid` のいずれかの戦略で自動圧縮できます（任意）。
+- **[タスク](https://astreus.org/ja/docs/framework/task)**：添付ファイル（画像、PDF、テキスト、Markdown、コード、JSON）付きのタスクを作成して実行します。
+- **[プラグイン](https://astreus.org/ja/docs/framework/plugin)**：型付きパラメーターを持つ独自のツールを登録すると、モデルが関数呼び出しで利用します。
+- **[MCP](https://astreus.org/ja/docs/framework/mcp)**：Model Context Protocol サーバーをローカルプロセスとして起動し、そのツールをエージェントに公開します。
+- **[ナレッジ（RAG）](https://astreus.org/ja/docs/framework/knowledge)**：ファイルやディレクトリ（PDF を含む）を取り込んでチャンク分割と埋め込みを行い、組み込みツールでエージェントに検索させます。pgvector を備えた PostgreSQL を使用します。
+- **[ビジョン](https://astreus.org/ja/docs/framework/vision)**：画像の分析と説明、画像からのテキスト抽出、プロンプトへの画像添付ができます。
+- **[マルチプロバイダー](https://astreus.org/ja/docs/framework/llm)**：OpenAI、Anthropic（Claude）、Google Gemini、Ollama を 1 つの API で扱えます。プロバイダーはモデル名から選ばれ、OpenAI 互換のゲートウェイは `OPENAI_BASE_URL` で利用できます。
+- **ストレージとセキュリティ**：knex による SQLite（デフォルト）または PostgreSQL への永続化、機密データのフィールド単位の暗号化（AES-256-GCM、任意）、型ガード付きの型付きエラークラスを備えています。
+
+## 動作要件
+
+- Node.js 22 以上。
+- 少なくとも 1 つのホスト型プロバイダーの API キー、またはローカルの [Ollama](https://ollama.com) サーバー。
+- デフォルト構成ではそれ以外は不要です。データはローカルの SQLite ファイルに保存されます。メインデータベースに PostgreSQL を使うこともできます。
+- [pgvector](https://github.com/pgvector/pgvector) 拡張を備えた PostgreSQL は、ナレッジ（RAG）機能を使う場合にのみ必要です。
 
 ## クイックスタート
 
-すぐに動かせるエージェントプロジェクトを生成します：
+[create-astreus-agent](https://github.com/astreus-ai/create-astreus-agent) で、すぐに動かせるエージェントプロジェクトを生成します：
 
 ```bash
 npx @astreus-ai/create-astreus-agent my-agent
@@ -27,103 +64,179 @@ npx @astreus-ai/create-astreus-agent my-agent
 
 `npm create @astreus-ai/astreus-agent@latest my-agent` でも同じスキャフォルダーが実行されます。
 
-## Astreus AI を選ぶ理由
-
-- **[サブエージェント](https://astreus.org/ja/docs/framework/sub-agents)**：コーディネーターが専門エージェントに仕事を渡します。委任方式は auto、manual、sequential の 3 種類です。
-- **[グラフワークフロー](https://astreus.org/ja/docs/framework/graph)**：タスクは依存関係グラフとして実行され、互いに独立したノードは並列に実行できます。
-- **[永続メモリ](https://astreus.org/ja/docs/framework/memory)**：エージェントはセッションをまたいで記憶を保持し、SQLite または PostgreSQL に保存します。
-- **[MCP](https://astreus.org/ja/docs/framework/mcp)**：Model Context Protocol サーバーを接続すると、そのツールをエージェントが使えるようになります。
-- **[マルチプロバイダー](https://astreus.org/ja/docs/framework/llm)**：OpenAI、Claude、Gemini、Ollama を 1 つの API で扱えるため、モデルを切り替えてもコードは変わりません。
-
-## 動作要件
-
-Node.js 22 以上。メモリは SQLite または PostgreSQL で動作します。ナレッジ（RAG）には pgvector を備えた PostgreSQL が必要です。
-
-## インストール
+既存のプロジェクトにフレームワークを追加することもできます：
 
 ```bash
 npm install @astreus-ai/astreus
 ```
 
-## 基本的な使い方
+## 使い方
 
-```javascript
+Astreus は設定を環境変数から読み込み、`.env` ファイルを自動では読み込みません。シェルで変数をエクスポートするか、Node.js を `--env-file=.env` 付きで起動するか、`dotenv` などのパッケージで読み込んでください。
+
+### 最初のエージェント
+
+```ts
 import { Agent } from '@astreus-ai/astreus';
 
 const agent = await Agent.create({
   name: 'Assistant',
   model: 'gpt-4o',
-  memory: true
+  systemPrompt: 'You are a concise, helpful assistant.',
 });
 
-const response = await agent.ask('How can you help me?');
+const reply = await agent.ask('What can you help me with?');
+console.log(reply);
+
+// データベース接続などのリソースを解放し、プロセスが終了できるようにします。
+// 保存されたメモリとコンテキストはデータベースに残ります。メモリを削除するには agent.clearMemories() を使います。
+await agent.destroy();
 ```
 
-## 主な機能
+`index.mjs` として保存し、`.env` に `OPENAI_API_KEY=...` を書いて `node --env-file=.env index.mjs` で実行します。
 
-- **サブエージェント**：専門エージェントの連携、階層型ワークフロー、LLM による割り当てを備えたインテリジェントなタスク委任
-- **高度なメモリシステム**：エージェントごとの永続メモリ。コンテキストへの自動統合とベクトル検索に対応
-- **タスクオーケストレーション**：ステータス追跡、依存関係管理、ストリーミングに対応した構造化タスク実行
-- **グラフワークフロー**：条件付き実行、並列処理、サブエージェント統合による複雑なワークフローのオーケストレーション
-- **MCP 統合**：Model Context Protocol に対応し、外部のツールやサービスとシームレスに接続
-- **プラグインシステム**：JSON スキーマ検証と LLM の自動関数呼び出しを備えた拡張可能なツール統合
-- **ビジョン処理**：マルチモーダルなやり取りのための画像分析とドキュメント処理を内蔵
-- **ナレッジベース**：ドキュメントのチャンク分割、ベクトル埋め込み、類似度検索による RAG 統合
-- **マルチ LLM 統合**：OpenAI、Claude、Gemini、Ollama を統一インターフェースで扱い、モデルを自動ルーティング
+### サブエージェント
 
-## サンプル
+```ts
+import { Agent } from '@astreus-ai/astreus';
 
-実行可能なプロジェクトは [examples リポジトリ](https://github.com/astreus-ai/examples) にあります。
+const researcher = await Agent.create({
+  name: 'Researcher',
+  model: 'gpt-4o',
+  systemPrompt: 'You research topics and report the key facts.',
+});
 
-### 初級
+const writer = await Agent.create({
+  name: 'Writer',
+  model: 'gpt-4o',
+  systemPrompt: 'You turn research notes into clear prose.',
+});
 
-| サンプル | 説明 |
-|---------|-------------|
-| [your-first-agent](https://github.com/astreus-ai/examples/tree/main/your-first-agent) | 最初の AI エージェントを作成する |
-| [agent-with-memory](https://github.com/astreus-ai/examples/tree/main/agent-with-memory) | エージェントに永続メモリを追加する |
-| [agent-with-knowledge](https://github.com/astreus-ai/examples/tree/main/agent-with-knowledge) | ナレッジベースを統合する |
-| [agent-with-vision](https://github.com/astreus-ai/examples/tree/main/agent-with-vision) | ビジョン機能を有効にする |
+const lead = await Agent.create({
+  name: 'Lead',
+  model: 'gpt-4o',
+  subAgents: [researcher, writer],
+});
 
-### 中級
+const report = await lead.ask('Research recent trends in renewable energy and write a short summary', {
+  useSubAgents: true,
+  delegation: 'auto',
+  coordination: 'sequential',
+});
+console.log(report);
+```
 
-| サンプル | 説明 |
-|---------|-------------|
-| [basic-graphs](https://github.com/astreus-ai/examples/tree/main/basic-graphs) | 基本的なワークフローグラフを構築する |
-| [sub-agents-basic](https://github.com/astreus-ai/examples/tree/main/sub-agents-basic) | サブエージェントを使う |
-| [task-attachments](https://github.com/astreus-ai/examples/tree/main/task-attachments) | タスクの添付ファイルを扱う |
-| [custom-plugins](https://github.com/astreus-ai/examples/tree/main/custom-plugins) | カスタムプラグインを作成する |
-| [agent-persistence](https://github.com/astreus-ai/examples/tree/main/agent-persistence) | エージェントの状態を永続化する |
+### グラフワークフロー
 
-### 上級
+```ts
+import { Agent, Graph } from '@astreus-ai/astreus';
 
-| サンプル | 説明 |
-|---------|-------------|
-| [complex-workflows](https://github.com/astreus-ai/examples/tree/main/complex-workflows) | 複雑なマルチステップワークフローを構築する |
-| [graph-sub-agents](https://github.com/astreus-ai/examples/tree/main/graph-sub-agents) | グラフとサブエージェントを組み合わせる |
-| [sub-agents-advanced](https://github.com/astreus-ai/examples/tree/main/sub-agents-advanced) | サブエージェントの高度なパターン |
-| [scheduled-workflows](https://github.com/astreus-ai/examples/tree/main/scheduled-workflows) | ワークフローをスケジュールして自動化する |
-| [context-compression](https://github.com/astreus-ai/examples/tree/main/context-compression) | コンテキストの使用量を最適化する |
-| [mcp-integration](https://github.com/astreus-ai/examples/tree/main/mcp-integration) | Model Context Protocol の統合 |
+const agent = await Agent.create({ name: 'Planner', model: 'gpt-4o' });
+const graph = new Graph({ name: 'research-pipeline', maxConcurrency: 2 }, agent);
 
-## 📖 ドキュメント
+const research = graph.addTaskNode({ name: 'Research', prompt: 'List three facts about the Moon' });
+const summary = graph.addTaskNode({
+  name: 'Summary',
+  prompt: 'Summarize the facts in one paragraph',
+  dependencies: [research],
+});
 
-詳しいドキュメントと高度な機能については、こちらをご覧ください：
-- [公式ドキュメント](https://astreus.org/ja/docs)
-- [サンプル](https://astreus.org/ja/docs/examples)
+const result = await graph.run();
+console.log(result.success, result.results[summary]);
+```
 
-## 🤝 コントリビューション
+`dependencies` には `addTaskNode()` が返すノード ID を、`dependsOn` にはノード名を指定します。
 
-コントリビューションを歓迎します！お気軽に Pull Request を送ってください。
+### カスタムツールと MCP サーバー
 
-1. リポジトリをフォークする
-2. フィーチャーブランチを作成する（`git checkout -b feature/amazing-feature`）
-3. 変更をコミットする（`git commit -m 'Add some amazing feature'`）
-4. ブランチにプッシュする（`git push origin feature/amazing-feature`）
-5. Pull Request を作成する
+```ts
+import { Agent } from '@astreus-ai/astreus';
+import type { PluginDefinition, ToolDefinition } from '@astreus-ai/astreus';
 
-### Pull Request を作成する前に
+const agent = await Agent.create({ name: 'Helper', model: 'gpt-4o' });
 
-Node.js 22 以上が必要です。リポジトリのルートで次のコマンドを実行してください。`npm install` 以外は、`npm publish` の前に `prepublishOnly` が実行するチェックです。
+const weatherTool: ToolDefinition = {
+  name: 'get_weather',
+  description: 'Get the current weather for a city',
+  parameters: {
+    city: { name: 'city', type: 'string', description: 'City name', required: true },
+  },
+  handler: async ({ city }) => ({ success: true, data: { city, temperature: 22 } }),
+};
+
+const weatherPlugin: PluginDefinition = {
+  name: 'weather',
+  version: '1.0.0',
+  description: 'Weather lookup tools',
+  tools: [weatherTool],
+};
+await agent.registerPlugin(weatherPlugin);
+
+// MCP サーバーは、コマンドとその引数からローカルプロセスとして起動されます。
+await agent.addMCPServers([
+  {
+    name: 'filesystem',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', process.cwd()],
+  },
+]);
+
+console.log(await agent.ask("What's the weather in Tokyo?"));
+```
+
+より完全で実行可能なプロジェクトは [examples リポジトリ](https://github.com/astreus-ai/examples) にあります。
+
+### モデル
+
+サポートされている任意のモデル ID を `model` に渡すと、フレームワークが適切なプロバイダーに振り分けます。インストールしたバージョンがサポートするモデルを一覧するには：
+
+```ts
+import { getSupportedModelsList, getModelsByProvider } from '@astreus-ai/astreus';
+
+console.log(getSupportedModelsList());
+console.log(getModelsByProvider('claude')); // 'openai' | 'claude' | 'gemini' | 'ollama'
+```
+
+## 設定
+
+すべての設定は環境変数で行います。[`.env.example`](.env.example) にコメント付きで一覧があります。
+
+| 変数 | 用途 |
+|------|------|
+| `DB_URL` | メインデータベース。デフォルトは `sqlite://./astreus.db` です。PostgreSQL には `postgresql://user:password@host:5432/db` を使います。 |
+| `KNOWLEDGE_DB_URL` | pgvector を備えた PostgreSQL データベース。ナレッジ（RAG）を使う場合にのみ必要です。 |
+| `OPENAI_API_KEY`、`OPENAI_BASE_URL` | OpenAI。ベース URL を指定すると OpenAI 互換のゲートウェイも使えます。 |
+| `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` | Anthropic（Claude）。 |
+| `GEMINI_API_KEY` | Google Gemini。 |
+| `OLLAMA_BASE_URL` | Ollama サーバー。例：`http://localhost:11434`。 |
+| `OPENAI_VISION_API_KEY`、`OPENAI_EMBEDDING_API_KEY`、`ANTHROPIC_VISION_API_KEY`、`GEMINI_VISION_API_KEY`、`GEMINI_EMBEDDING_API_KEY` | ビジョンと埋め込みの呼び出し用の専用キー（任意）。対応する `*_BASE_URL` 変数は `.env.example` にあります。 |
+| `ENCRYPTION_ENABLED`、`ENCRYPTION_MASTER_KEY`、`ENCRYPTION_ALGORITHM` | 機密データのフィールド単位の暗号化。`ENCRYPTION_ENABLED=true` でない限り無効で、有効にする場合はマスターキーが必要です（例：`openssl rand -hex 32` で生成）。アルゴリズムのデフォルトは `aes-256-gcm` です。 |
+| `LOG_LEVEL` | `debug`、`info`（デフォルト）、`warn`、`error`、`silent`。 |
+
+## 現在の制限事項
+
+- **スケジュールは実行されません。** タスクノードは `schedule` 文字列（例：`daily@07:00` や `after:5s`）を受け付け、`parseScheduleString()` で解析できますが、`graph.run()` はスケジュールを待ったり、スケジュールに応じて起動したりしません。`run()` を呼ぶと、ノードは依存関係の順に実行されます。
+- **エッジの条件は評価されません。** `graph.addEdge(from, to, condition)` は条件をグラフに保存しますが、すべてのエッジは単純な依存関係として扱われます。
+- **ナレッジには PostgreSQL が必要です。** ナレッジ（RAG）ストアは pgvector と専用の `KNOWLEDGE_DB_URL` を使い、メインデータベースとは別になっています。
+
+## エコシステム
+
+| プロジェクト | 説明 |
+|-------------|------|
+| [astreus](https://github.com/astreus-ai/astreus) | フレームワーク本体。[`@astreus-ai/astreus`](https://www.npmjs.com/package/@astreus-ai/astreus) として公開されています。 |
+| [astreus-cli](https://github.com/astreus-ai/astreus-cli) | フレームワーク上に構築された対話型のターミナルチャット。[`@astreus-ai/astreus-cli`](https://www.npmjs.com/package/@astreus-ai/astreus-cli) として公開されています。 |
+| [create-astreus-agent](https://github.com/astreus-ai/create-astreus-agent) | プロジェクトのスキャフォルダー。[`@astreus-ai/create-astreus-agent`](https://www.npmjs.com/package/@astreus-ai/create-astreus-agent) として公開されています。 |
+| [examples](https://github.com/astreus-ai/examples) | 実行可能なサンプルプロジェクト。 |
+
+## ドキュメント
+
+- [ドキュメント](https://astreus.org/ja/docs)
+- [クイックスタート](https://astreus.org/ja/docs/framework/quickstart)
+- [サンプルガイド](https://astreus.org/ja/docs/examples)
+
+## 開発
+
+Node.js 22 以上が必要です。リポジトリのルートで次のコマンドを実行してください。`npm install` 以外は、`npm publish` の前に毎回 `prepublishOnly` が実行するチェックです：
 
 ```bash
 npm install            # 依存関係をインストール
@@ -134,14 +247,28 @@ npm test               # node:test でテストスイート（tests/*.test.ts）
 npm run build          # tsup で dist/ をビルド
 ```
 
-`tests/database.test.ts` の PostgreSQL のテストは、使い捨ての PostgreSQL サーバーを専用に起動します。PostgreSQL のバイナリが見つからない場合はスキップとして報告されます。バイナリは一般的な PostgreSQL 17 のインストール先、次に `pg_config --bindir` から探します。別のインストールを使うには、`ASTREUS_TEST_PG_BIN` に `initdb` と `pg_ctl` があるディレクトリを指定してください（例: `ASTREUS_TEST_PG_BIN=/usr/lib/postgresql/17/bin npm test`）。
+`tests/database.test.ts` の PostgreSQL のテストは、使い捨ての PostgreSQL サーバーを専用に起動します。PostgreSQL のバイナリが見つからない場合はスキップとして報告されます。バイナリは一般的な PostgreSQL 17 のインストール先、次に `pg_config --bindir` から探します。別のインストールを使うには、`ASTREUS_TEST_PG_BIN` に `initdb` と `pg_ctl` があるディレクトリを指定してください（例：`ASTREUS_TEST_PG_BIN=/usr/lib/postgresql/17/bin npm test`）。
 
-## 📄 ライセンス
+## コミュニティ
 
-このプロジェクトは MIT ライセンスのもとで公開されています。詳しくは [LICENSE](LICENSE) ファイルをご覧ください。
+- 質問、アイデア、作ったものの紹介：[GitHub Discussions](https://github.com/astreus-ai/astreus/discussions)
+- バグ報告と機能リクエスト：[GitHub Issues](https://github.com/astreus-ai/astreus/issues)
 
-## 📬 お問い合わせ
+## セキュリティ
 
-Astreus AI チーム - [https://astreus.org](https://astreus.org)
+セキュリティ上の脆弱性は、公開の Issue や Discussions では報告しないでください。[GitHub の非公開の脆弱性報告](https://github.com/astreus-ai/astreus/security/advisories/new) から非公開で報告してください。
 
-プロジェクトリンク：[https://github.com/astreus-ai/astreus](https://github.com/astreus-ai/astreus)
+## コントリビューション
+
+コントリビューションを歓迎します。
+
+1. リポジトリをフォークし、`main` からブランチを作成します。
+2. 変更を加え、必要に応じてテストを追加します。
+3. [開発](#開発) のチェックを実行します。
+4. 何をなぜ変更したのかを説明した Pull Request を作成します。
+
+大きな変更の場合は、コードを書く前に方針を合意できるよう、まず [Discussions](https://github.com/astreus-ai/astreus/discussions) でスレッドを立ててください。
+
+## ライセンス
+
+[MIT](LICENSE)

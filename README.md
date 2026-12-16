@@ -28,6 +28,7 @@ Astreus AI is an open-source TypeScript framework for building AI agents that de
 - [Documentation](#documentation)
 - [Development](#development)
 - [Community](#community)
+- [Security](#security)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -88,6 +89,7 @@ const reply = await agent.ask('What can you help me with?');
 console.log(reply);
 
 // Release database connections and other resources so the process can exit.
+// Stored memories and context stay in the database; agent.clearMemories() deletes memories.
 await agent.destroy();
 ```
 
@@ -251,6 +253,10 @@ The PostgreSQL cases in `tests/database.test.ts` start a private, throwaway Post
 
 - Questions, ideas and show-and-tell: [GitHub Discussions](https://github.com/astreus-ai/astreus/discussions)
 - Bug reports and feature requests: [GitHub Issues](https://github.com/astreus-ai/astreus/issues)
+
+## Security
+
+Please do not report security vulnerabilities in public issues or discussions. Report them privately through [GitHub private vulnerability reporting](https://github.com/astreus-ai/astreus/security/advisories/new).
 
 ## Contributing
 
