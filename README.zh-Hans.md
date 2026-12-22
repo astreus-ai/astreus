@@ -34,17 +34,17 @@ Astreus AI 是一个开源的 TypeScript 框架，用于构建能委派给子智
 
 ## 功能
 
-- **[智能体](https://astreus.org/zh-Hans/docs/framework/agent)**：`Agent.create()` 会把智能体配置存入数据库，之后再次运行时按名称返回同一个智能体。智能体通过 `ask()` 作答，也可以用 `stream: true` 和 `onChunk` 回调进行流式输出。
-- **[子智能体](https://astreus.org/zh-Hans/docs/framework/sub-agents)**：协调者以 `auto`、`manual` 或 `sequential` 委派方式把工作交给专职智能体，并行或依次运行它们。
-- **[图工作流](https://astreus.org/zh-Hans/docs/framework/graph)**：任务节点和智能体节点以依赖图的形式运行。相互独立的节点最多可按 `maxConcurrency` 并行执行，支持单节点超时和整体超时，并统计每次运行的 token 用量和成本。
-- **[持久记忆](https://astreus.org/zh-Hans/docs/framework/memory)**：每个智能体都有重启后依然保留的记忆，支持文本搜索和基于嵌入的相似度搜索。
-- **[上下文管理](https://astreus.org/zh-Hans/docs/framework/context)**：可选的长对话自动压缩，支持 `summarize`、`selective` 和 `hybrid` 策略。
-- **[任务](https://astreus.org/zh-Hans/docs/framework/task)**：创建并执行带附件（图片、PDF、文本、Markdown、代码、JSON）的任务。
-- **[插件](https://astreus.org/zh-Hans/docs/framework/plugin)**：注册带类型参数的自定义工具，模型通过函数调用来使用它们。
-- **[MCP](https://astreus.org/zh-Hans/docs/framework/mcp)**：以本地进程启动 Model Context Protocol 服务器，并把其工具提供给智能体。
-- **[知识库（RAG）](https://astreus.org/zh-Hans/docs/framework/knowledge)**：导入文件或目录（包括 PDF），进行分块和嵌入，让智能体通过内置工具检索。使用带 pgvector 的 PostgreSQL。
-- **[视觉](https://astreus.org/zh-Hans/docs/framework/vision)**：分析和描述图片、从图片中提取文字，或在提示词中附加图片。
-- **[多模型提供商](https://astreus.org/zh-Hans/docs/framework/llm)**：OpenAI、Anthropic（Claude）、Google Gemini 和 Ollama 共用一套 API。提供商根据模型名称自动选择，OpenAI 兼容网关可通过 `OPENAI_BASE_URL` 使用。
+- **[智能体](https://astreus.pzza.works/zh-Hans/docs/framework/agent)**：`Agent.create()` 会把智能体配置存入数据库，之后再次运行时按名称返回同一个智能体。智能体通过 `ask()` 作答，也可以用 `stream: true` 和 `onChunk` 回调进行流式输出。
+- **[子智能体](https://astreus.pzza.works/zh-Hans/docs/framework/sub-agents)**：协调者以 `auto`、`manual` 或 `sequential` 委派方式把工作交给专职智能体，并行或依次运行它们。
+- **[图工作流](https://astreus.pzza.works/zh-Hans/docs/framework/graph)**：任务节点和智能体节点以依赖图的形式运行。相互独立的节点最多可按 `maxConcurrency` 并行执行，支持单节点超时和整体超时，并统计每次运行的 token 用量和成本。
+- **[持久记忆](https://astreus.pzza.works/zh-Hans/docs/framework/memory)**：每个智能体都有重启后依然保留的记忆，支持文本搜索和基于嵌入的相似度搜索。
+- **[上下文管理](https://astreus.pzza.works/zh-Hans/docs/framework/context)**：可选的长对话自动压缩，支持 `summarize`、`selective` 和 `hybrid` 策略。
+- **[任务](https://astreus.pzza.works/zh-Hans/docs/framework/task)**：创建并执行带附件（图片、PDF、文本、Markdown、代码、JSON）的任务。
+- **[插件](https://astreus.pzza.works/zh-Hans/docs/framework/plugin)**：注册带类型参数的自定义工具，模型通过函数调用来使用它们。
+- **[MCP](https://astreus.pzza.works/zh-Hans/docs/framework/mcp)**：以本地进程启动 Model Context Protocol 服务器，并把其工具提供给智能体。
+- **[知识库（RAG）](https://astreus.pzza.works/zh-Hans/docs/framework/knowledge)**：导入文件或目录（包括 PDF），进行分块和嵌入，让智能体通过内置工具检索。使用带 pgvector 的 PostgreSQL。
+- **[视觉](https://astreus.pzza.works/zh-Hans/docs/framework/vision)**：分析和描述图片、从图片中提取文字，或在提示词中附加图片。
+- **[多模型提供商](https://astreus.pzza.works/zh-Hans/docs/framework/llm)**：OpenAI、Anthropic（Claude）、Google Gemini 和 Ollama 共用一套 API。提供商根据模型名称自动选择，OpenAI 兼容网关可通过 `OPENAI_BASE_URL` 使用。
 - **存储与安全**：通过 knex 持久化到 SQLite（默认）或 PostgreSQL，可选的敏感数据字段级加密（AES-256-GCM），以及带类型守卫的类型化错误类。
 
 ## 环境要求
@@ -230,9 +230,9 @@ console.log(getModelsByProvider('claude')); // 'openai' | 'claude' | 'gemini' | 
 
 ## 文档
 
-- [文档](https://astreus.org/zh-Hans/docs)
-- [快速入门](https://astreus.org/zh-Hans/docs/framework/quickstart)
-- [示例指南](https://astreus.org/zh-Hans/docs/examples)
+- [文档](https://astreus.pzza.works/zh-Hans/docs)
+- [快速入门](https://astreus.pzza.works/zh-Hans/docs/framework/quickstart)
+- [示例指南](https://astreus.pzza.works/zh-Hans/docs/examples)
 
 ## 开发
 

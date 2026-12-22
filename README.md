@@ -34,17 +34,17 @@ Astreus AI is an open-source TypeScript framework for building AI agents that de
 
 ## Features
 
-- **[Agents](https://astreus.org/docs/framework/agent)**: `Agent.create()` stores the agent configuration in the database and returns the same agent by name on later runs. Agents answer with `ask()`, optionally streaming with `stream: true` and an `onChunk` callback.
-- **[Sub-agents](https://astreus.org/docs/framework/sub-agents)**: a coordinator hands work to specialist agents with `auto`, `manual` or `sequential` delegation, running them in parallel or in sequence.
-- **[Graph workflows](https://astreus.org/docs/framework/graph)**: task and agent nodes run as a dependency graph. Independent nodes can run in parallel up to `maxConcurrency`, with per-node and overall timeouts and token and cost usage per run.
-- **[Persistent memory](https://astreus.org/docs/framework/memory)**: per-agent memory that survives restarts, with text search and embedding-based similarity search.
-- **[Context management](https://astreus.org/docs/framework/context)**: optional automatic compression of long conversations with `summarize`, `selective` or `hybrid` strategies.
-- **[Tasks](https://astreus.org/docs/framework/task)**: create and execute tasks with file attachments (image, PDF, text, Markdown, code, JSON).
-- **[Plugins](https://astreus.org/docs/framework/plugin)**: register your own tools with typed parameters; the model calls them through function calling.
-- **[MCP](https://astreus.org/docs/framework/mcp)**: start Model Context Protocol servers as local processes and expose their tools to the agent.
-- **[Knowledge (RAG)](https://astreus.org/docs/framework/knowledge)**: ingest files or directories (including PDFs), chunk and embed them, and let the agent search them with a built-in tool. Uses PostgreSQL with pgvector.
-- **[Vision](https://astreus.org/docs/framework/vision)**: analyze and describe images, extract text from them, or attach images to a prompt.
-- **[Multiple providers](https://astreus.org/docs/framework/llm)**: OpenAI, Anthropic (Claude), Google Gemini and Ollama behind one API. The provider is picked from the model name, and OpenAI-compatible gateways work through `OPENAI_BASE_URL`.
+- **[Agents](https://astreus.pzza.works/docs/framework/agent)**: `Agent.create()` stores the agent configuration in the database and returns the same agent by name on later runs. Agents answer with `ask()`, optionally streaming with `stream: true` and an `onChunk` callback.
+- **[Sub-agents](https://astreus.pzza.works/docs/framework/sub-agents)**: a coordinator hands work to specialist agents with `auto`, `manual` or `sequential` delegation, running them in parallel or in sequence.
+- **[Graph workflows](https://astreus.pzza.works/docs/framework/graph)**: task and agent nodes run as a dependency graph. Independent nodes can run in parallel up to `maxConcurrency`, with per-node and overall timeouts and token and cost usage per run.
+- **[Persistent memory](https://astreus.pzza.works/docs/framework/memory)**: per-agent memory that survives restarts, with text search and embedding-based similarity search.
+- **[Context management](https://astreus.pzza.works/docs/framework/context)**: optional automatic compression of long conversations with `summarize`, `selective` or `hybrid` strategies.
+- **[Tasks](https://astreus.pzza.works/docs/framework/task)**: create and execute tasks with file attachments (image, PDF, text, Markdown, code, JSON).
+- **[Plugins](https://astreus.pzza.works/docs/framework/plugin)**: register your own tools with typed parameters; the model calls them through function calling.
+- **[MCP](https://astreus.pzza.works/docs/framework/mcp)**: start Model Context Protocol servers as local processes and expose their tools to the agent.
+- **[Knowledge (RAG)](https://astreus.pzza.works/docs/framework/knowledge)**: ingest files or directories (including PDFs), chunk and embed them, and let the agent search them with a built-in tool. Uses PostgreSQL with pgvector.
+- **[Vision](https://astreus.pzza.works/docs/framework/vision)**: analyze and describe images, extract text from them, or attach images to a prompt.
+- **[Multiple providers](https://astreus.pzza.works/docs/framework/llm)**: OpenAI, Anthropic (Claude), Google Gemini and Ollama behind one API. The provider is picked from the model name, and OpenAI-compatible gateways work through `OPENAI_BASE_URL`.
 - **Storage and security**: persistence through knex on SQLite (default) or PostgreSQL, optional field-level encryption of sensitive data (AES-256-GCM), and typed error classes with type guards.
 
 ## Requirements
@@ -230,9 +230,9 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 
 ## Documentation
 
-- [Documentation](https://astreus.org/docs)
-- [Quickstart](https://astreus.org/docs/framework/quickstart)
-- [Examples guide](https://astreus.org/docs/examples)
+- [Documentation](https://astreus.pzza.works/docs)
+- [Quickstart](https://astreus.pzza.works/docs/framework/quickstart)
+- [Examples guide](https://astreus.pzza.works/docs/examples)
 
 ## Development
 

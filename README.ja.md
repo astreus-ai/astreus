@@ -34,17 +34,17 @@ Astreus AI は、サブエージェントへの委任、セッションをまた
 
 ## 機能
 
-- **[エージェント](https://astreus.org/ja/docs/framework/agent)**：`Agent.create()` はエージェントの設定をデータベースに保存し、以降の実行では同じ名前のエージェントを返します。エージェントは `ask()` で応答し、`stream: true` と `onChunk` コールバックでストリーミングすることもできます。
-- **[サブエージェント](https://astreus.org/ja/docs/framework/sub-agents)**：コーディネーターが `auto`、`manual`、`sequential` のいずれかの委任方式で専門エージェントに仕事を渡し、並列または順番に実行します。
-- **[グラフワークフロー](https://astreus.org/ja/docs/framework/graph)**：タスクノードとエージェントノードを依存関係グラフとして実行します。互いに独立したノードは `maxConcurrency` まで並列に実行でき、ノードごとと全体のタイムアウト、実行ごとのトークン使用量とコストを扱えます。
-- **[永続メモリ](https://astreus.org/ja/docs/framework/memory)**：再起動後も残るエージェントごとのメモリ。テキスト検索と埋め込みによる類似度検索に対応しています。
-- **[コンテキスト管理](https://astreus.org/ja/docs/framework/context)**：長い会話を `summarize`、`selective`、`hybrid` のいずれかの戦略で自動圧縮できます（任意）。
-- **[タスク](https://astreus.org/ja/docs/framework/task)**：添付ファイル（画像、PDF、テキスト、Markdown、コード、JSON）付きのタスクを作成して実行します。
-- **[プラグイン](https://astreus.org/ja/docs/framework/plugin)**：型付きパラメーターを持つ独自のツールを登録すると、モデルが関数呼び出しで利用します。
-- **[MCP](https://astreus.org/ja/docs/framework/mcp)**：Model Context Protocol サーバーをローカルプロセスとして起動し、そのツールをエージェントに公開します。
-- **[ナレッジ（RAG）](https://astreus.org/ja/docs/framework/knowledge)**：ファイルやディレクトリ（PDF を含む）を取り込んでチャンク分割と埋め込みを行い、組み込みツールでエージェントに検索させます。pgvector を備えた PostgreSQL を使用します。
-- **[ビジョン](https://astreus.org/ja/docs/framework/vision)**：画像の分析と説明、画像からのテキスト抽出、プロンプトへの画像添付ができます。
-- **[マルチプロバイダー](https://astreus.org/ja/docs/framework/llm)**：OpenAI、Anthropic（Claude）、Google Gemini、Ollama を 1 つの API で扱えます。プロバイダーはモデル名から選ばれ、OpenAI 互換のゲートウェイは `OPENAI_BASE_URL` で利用できます。
+- **[エージェント](https://astreus.pzza.works/ja/docs/framework/agent)**：`Agent.create()` はエージェントの設定をデータベースに保存し、以降の実行では同じ名前のエージェントを返します。エージェントは `ask()` で応答し、`stream: true` と `onChunk` コールバックでストリーミングすることもできます。
+- **[サブエージェント](https://astreus.pzza.works/ja/docs/framework/sub-agents)**：コーディネーターが `auto`、`manual`、`sequential` のいずれかの委任方式で専門エージェントに仕事を渡し、並列または順番に実行します。
+- **[グラフワークフロー](https://astreus.pzza.works/ja/docs/framework/graph)**：タスクノードとエージェントノードを依存関係グラフとして実行します。互いに独立したノードは `maxConcurrency` まで並列に実行でき、ノードごとと全体のタイムアウト、実行ごとのトークン使用量とコストを扱えます。
+- **[永続メモリ](https://astreus.pzza.works/ja/docs/framework/memory)**：再起動後も残るエージェントごとのメモリ。テキスト検索と埋め込みによる類似度検索に対応しています。
+- **[コンテキスト管理](https://astreus.pzza.works/ja/docs/framework/context)**：長い会話を `summarize`、`selective`、`hybrid` のいずれかの戦略で自動圧縮できます（任意）。
+- **[タスク](https://astreus.pzza.works/ja/docs/framework/task)**：添付ファイル（画像、PDF、テキスト、Markdown、コード、JSON）付きのタスクを作成して実行します。
+- **[プラグイン](https://astreus.pzza.works/ja/docs/framework/plugin)**：型付きパラメーターを持つ独自のツールを登録すると、モデルが関数呼び出しで利用します。
+- **[MCP](https://astreus.pzza.works/ja/docs/framework/mcp)**：Model Context Protocol サーバーをローカルプロセスとして起動し、そのツールをエージェントに公開します。
+- **[ナレッジ（RAG）](https://astreus.pzza.works/ja/docs/framework/knowledge)**：ファイルやディレクトリ（PDF を含む）を取り込んでチャンク分割と埋め込みを行い、組み込みツールでエージェントに検索させます。pgvector を備えた PostgreSQL を使用します。
+- **[ビジョン](https://astreus.pzza.works/ja/docs/framework/vision)**：画像の分析と説明、画像からのテキスト抽出、プロンプトへの画像添付ができます。
+- **[マルチプロバイダー](https://astreus.pzza.works/ja/docs/framework/llm)**：OpenAI、Anthropic（Claude）、Google Gemini、Ollama を 1 つの API で扱えます。プロバイダーはモデル名から選ばれ、OpenAI 互換のゲートウェイは `OPENAI_BASE_URL` で利用できます。
 - **ストレージとセキュリティ**：knex による SQLite（デフォルト）または PostgreSQL への永続化、機密データのフィールド単位の暗号化（AES-256-GCM、任意）、型ガード付きの型付きエラークラスを備えています。
 
 ## 動作要件
@@ -230,9 +230,9 @@ console.log(getModelsByProvider('claude')); // 'openai' | 'claude' | 'gemini' | 
 
 ## ドキュメント
 
-- [ドキュメント](https://astreus.org/ja/docs)
-- [クイックスタート](https://astreus.org/ja/docs/framework/quickstart)
-- [サンプルガイド](https://astreus.org/ja/docs/examples)
+- [ドキュメント](https://astreus.pzza.works/ja/docs)
+- [クイックスタート](https://astreus.pzza.works/ja/docs/framework/quickstart)
+- [サンプルガイド](https://astreus.pzza.works/ja/docs/examples)
 
 ## 開発
 

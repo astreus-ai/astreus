@@ -91,7 +91,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
-  "homepage": "https://astreus.org",
+  "homepage": "https://astreus.pzza.works",
   "repository": {
     "type": "git",
     "url": "https://github.com/astreus-ai/astreus"
