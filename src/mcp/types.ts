@@ -26,8 +26,25 @@ export interface MCPServerConfig {
   command?: string;
   args?: string[];
   env?: Record<string, string>; // Optional: Override specific env vars (use .env file instead)
-  url?: string; // For SSE servers
+  url?: string; // For remote servers (Streamable HTTP)
+  headers?: Record<string, string>; // For remote servers, for example an Authorization header
   cwd?: string;
+}
+
+/** One JSON-RPC message between the client and an MCP server */
+export interface MCPMessage {
+  jsonrpc: string;
+  id?: string | number;
+  method?: string;
+  params?: Record<string, MCPValue>;
+  result?: {
+    tools?: MCPTool[];
+  } & Record<string, MCPValue>;
+  error?: {
+    code: number;
+    message: string;
+    data?: MCPValue;
+  };
 }
 
 export interface MCPTool {

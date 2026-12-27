@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, ChildProcess, SpawnOptions } from 'child_process';
 import { randomUUID } from 'crypto';
 import { IAgentModule, IAgent } from '../agent/types';
 import { MCPValue } from './types';
@@ -8,7 +8,9 @@ import {
   MCPToolResult,
   MCPServerDefinition,
   MCPJsonSchema,
+  MCPMessage,
 } from './types';
+import { MCPHttpConnection } from './http';
 import { Logger } from '../logger/types';
 import * as fs from 'fs';
 import { ToolError } from '../errors';
@@ -20,20 +22,9 @@ const MAX_MCP_SERVERS = 10;
 // Maximum buffer size for stdout (10MB)
 const MAX_BUFFER_SIZE = 10 * 1024 * 1024;
 
-interface MCPMessage {
-  jsonrpc: string;
-  id?: string | number;
-  method?: string;
-  params?: Record<string, MCPValue>;
-  result?: {
-    tools?: MCPTool[];
-  } & Record<string, MCPValue>;
-  error?: {
-    code: number;
-    message: string;
-    data?: MCPValue;
-  };
-}
+// A server started through npx may first have to download itself
+const STARTUP_TIMEOUT = 60000;
+const FORCE_KILL_DELAY = 5000;
 
 export class MCP implements IAgentModule {
   readonly name = 'mcp';
@@ -41,11 +32,17 @@ export class MCP implements IAgentModule {
   public tools: Map<string, MCPTool> = new Map();
   public servers: Map<string, MCPServerConfig> = new Map();
   private logger: Logger;
-  private pendingCallbacks: Map<
+  // Requests waiting for their reply, by message id
+  private pendingRequests: Map<
     string,
-    { resolve: (result: MCPToolResult) => void; timeoutId: NodeJS.Timeout }
+    {
+      serverName: string;
+      resolve: (message: MCPMessage) => void;
+      reject: (error: Error) => void;
+      timeoutId: NodeJS.Timeout;
+    }
   > = new Map();
-  private messageHandlers: Map<string, (data: Buffer) => void> = new Map();
+  private remotes: Map<string, MCPHttpConnection> = new Map();
   private toolCallTimeout: number = DEFAULT_TOOL_CALL_TIMEOUT;
   private forceKillTimers: Map<number, NodeJS.Timeout> = new Map();
 
@@ -87,33 +84,8 @@ export class MCP implements IAgentModule {
    * @param name Server name
    */
   private cleanupServerResources(name: string): void {
-    // Remove message handler
-    const handler = this.messageHandlers.get(name);
-    if (handler) {
-      const proc = this.processes.get(name);
-      if (proc?.stdout) {
-        proc.stdout.off('data', handler);
-      }
-      this.messageHandlers.delete(name);
-    }
-
-    // Cancel pending callbacks for this server
-    // This prevents memory leaks and hanging promises when server crashes
-    for (const [callId, callback] of this.pendingCallbacks.entries()) {
-      // Check if this callback is related to the server being cleaned up
-      // We can't directly check server association, so we cancel all pending callbacks
-      // when a server crashes to be safe
-      clearTimeout(callback.timeoutId);
-      callback.resolve({
-        content: [{ type: 'text', text: `Server '${name}' crashed or was terminated` }],
-        isError: true,
-      });
-      this.pendingCallbacks.delete(callId);
-      this.logger.debug('Cancelled pending callback due to server cleanup', {
-        serverName: name,
-        callId,
-      });
-    }
+    // Fail the calls that wait for this server; the other servers are not affected
+    this.rejectPendingRequests(`Server '${name}' crashed or was terminated`, name);
 
     // Remove process
     this.processes.delete(name);
@@ -126,89 +98,58 @@ export class MCP implements IAgentModule {
     }
   }
 
+  private rejectPendingRequests(reason: string, serverName?: string): void {
+    for (const [id, pending] of this.pendingRequests.entries()) {
+      if (serverName !== undefined && pending.serverName !== serverName) continue;
+      clearTimeout(pending.timeoutId);
+      this.pendingRequests.delete(id);
+      pending.reject(new Error(reason));
+    }
+  }
+
+  /** Ask a process to stop, and kill it when it has not done so after a while. */
+  private stopProcess(childProcess: ChildProcess): void {
+    const { pid } = childProcess;
+    childProcess.kill('SIGTERM');
+    if (!pid || childProcess.exitCode !== null || childProcess.signalCode !== null) return;
+    const timer = setTimeout(() => {
+      this.forceKillTimers.delete(pid);
+      childProcess.kill('SIGKILL');
+    }, FORCE_KILL_DELAY);
+    this.forceKillTimers.set(pid, timer);
+    childProcess.once('exit', () => {
+      clearTimeout(timer);
+      this.forceKillTimers.delete(pid);
+    });
+  }
+
   /**
    * Cleanup all resources - call this before destroying the MCP instance
    */
   async cleanup(): Promise<void> {
     this.logger.info('Cleaning up MCP module');
 
-    // Cancel all pending callbacks
-    for (const [callId, callback] of this.pendingCallbacks.entries()) {
-      clearTimeout(callback.timeoutId);
-      callback.resolve({
-        content: [{ type: 'text', text: 'MCP cleanup - call cancelled' }],
-        isError: true,
-      });
-      this.pendingCallbacks.delete(callId);
-    }
+    this.rejectPendingRequests('MCP cleanup - call cancelled');
 
-    // Remove all message handlers
-    for (const [serverName, handler] of this.messageHandlers.entries()) {
-      const proc = this.processes.get(serverName);
-      if (proc?.stdout) {
-        proc.stdout.off('data', handler);
-      }
-      this.messageHandlers.delete(serverName);
-    }
+    for (const remote of this.remotes.values()) remote.close();
+    this.remotes.clear();
 
-    // Clear any existing force kill timers
-    for (const [pid, timer] of this.forceKillTimers.entries()) {
-      clearTimeout(timer);
-      this.forceKillTimers.delete(pid);
-    }
-
-    // Kill all processes and wait for them to exit
-    const exitPromises: Promise<void>[] = [];
-
-    for (const [name, proc] of this.processes.entries()) {
-      this.logger.debug('Killing MCP server process during cleanup', { name, pid: proc.pid ?? 0 });
-
-      // Create a promise that resolves when the process exits
-      const exitPromise = new Promise<void>((resolve) => {
-        // If already killed, resolve immediately
-        if (proc.killed) {
-          resolve();
-          return;
-        }
-
-        // Set up exit handler
-        const exitHandler = () => {
-          // Clean up force kill timer if it exists
-          if (proc.pid) {
-            const timer = this.forceKillTimers.get(proc.pid);
-            if (timer) {
-              clearTimeout(timer);
-              this.forceKillTimers.delete(proc.pid);
-            }
+    // Stop all processes and wait for them to exit
+    const exitPromises = [...this.processes.entries()].map(
+      ([name, proc]) =>
+        new Promise<void>((resolve) => {
+          this.logger.debug('Killing MCP server process during cleanup', {
+            name,
+            pid: proc.pid ?? 0,
+          });
+          if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) {
+            resolve();
+            return;
           }
-          resolve();
-        };
-
-        proc.once('exit', exitHandler);
-        proc.once('error', exitHandler);
-
-        // Send SIGTERM for graceful shutdown
-        proc.kill('SIGTERM');
-
-        // Set up force kill timer if process has a PID
-        if (proc.pid) {
-          const forceKillTimer = setTimeout(() => {
-            if (!proc.killed) {
-              proc.kill('SIGKILL');
-            }
-            this.forceKillTimers.delete(proc.pid!);
-            // If still not exited after SIGKILL, resolve anyway
-            setTimeout(() => resolve(), 500);
-          }, 5000);
-          this.forceKillTimers.set(proc.pid, forceKillTimer);
-        } else {
-          // No PID, resolve after a short delay
-          setTimeout(() => resolve(), 100);
-        }
-      });
-
-      exitPromises.push(exitPromise);
-    }
+          proc.once('exit', () => resolve());
+          this.stopProcess(proc);
+        })
+    );
 
     // Wait for all processes to exit (with a maximum timeout). Clear the timer afterwards so
     // a finished cleanup does not keep the process alive for the rest of the 10 seconds.
@@ -222,12 +163,6 @@ export class MCP implements IAgentModule {
       ]);
     } finally {
       clearTimeout(maxWaitTimer);
-    }
-
-    // Clear any remaining force kill timers
-    for (const [pid, timer] of this.forceKillTimers.entries()) {
-      clearTimeout(timer);
-      this.forceKillTimers.delete(pid);
     }
 
     this.processes.clear();
@@ -258,9 +193,9 @@ export class MCP implements IAgentModule {
     });
 
     if (config.url) {
-      // SSE server - tools will be fetched when needed
-      this.logger.info(`SSE MCP server registered: ${name}`);
-      this.logger.debug('SSE MCP server registered (deferred start)', { name, url: config.url });
+      const remote = new MCPHttpConnection(config.url, config.headers);
+      this.remotes.set(name, remote);
+      await this.connect(name);
       return;
     }
 
@@ -367,7 +302,6 @@ export class MCP implements IAgentModule {
         '--import', // Dynamic import (Node.js)
         '-c', // Python/Ruby command execution
         '--command', // Shell command execution
-        '-i', // Interactive mode (some interpreters)
       ];
 
       for (const pattern of dangerousPatterns) {
@@ -489,34 +423,12 @@ export class MCP implements IAgentModule {
 
     let childProcess: ChildProcess;
     try {
-      // Check Node.js version for spawn timeout support (Node.js 15+)
-      const nodeVersion = process.versions.node.split('.').map(Number);
-      const supportsSpawnTimeout = nodeVersion[0] >= 15;
-
-      interface SpawnOptionsWithTimeout {
-        stdio: ['pipe', 'pipe', 'pipe'];
-        env: NodeJS.ProcessEnv;
-        cwd?: string;
-        detached: boolean;
-        timeout?: number;
-      }
-
-      const spawnOptions: SpawnOptionsWithTimeout = {
+      const spawnOptions: SpawnOptions = {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: envVars,
         cwd: config.cwd,
         detached: false, // Prevent process from becoming session leader
       };
-
-      // Only add timeout option if Node.js version supports it
-      if (supportsSpawnTimeout) {
-        spawnOptions.timeout = 5000; // Timeout for process startup
-      } else {
-        this.logger.debug('Node.js version does not support spawn timeout', {
-          nodeVersion: process.versions.node,
-          requiredVersion: '15.0.0',
-        });
-      }
 
       childProcess = spawn(config.command, args, spawnOptions);
     } catch (spawnError) {
@@ -530,17 +442,32 @@ export class MCP implements IAgentModule {
       );
     }
 
-    // Verify the process was created successfully
-    if (!childProcess.pid) {
-      this.logger.error(`MCP server process failed to start: ${name}`);
-      throw new Error(`MCP server '${name}' process failed to start - no PID assigned`);
-    }
+    // A missing command is reported through this event. Without a listener it would end the
+    // whole application, so attach it before anything can throw.
+    const started = new Promise<void>((resolve, reject) => {
+      childProcess.once('spawn', resolve);
+      childProcess.on('error', (error) => {
+        this.logger.error(`MCP server error: ${name}`);
+        this.logger.debug('MCP server process error', {
+          serverName: name,
+          error: error.message,
+          hasStack: !!error.stack,
+        });
+        reject(new Error(`MCP server '${name}' failed to start: ${error.message}`));
+        if (this.processes.get(name) === childProcess) this.cleanupServerResources(name);
+      });
+    });
+    // Writing to a server that has just exited fails here; its exit is handled below
+    childProcess.stdin?.on('error', (error) => {
+      this.logger.debug('MCP server stdin error', { serverName: name, error: error.message });
+    });
 
     let buffer = '';
     const stdout = childProcess.stdout;
     if (stdout) {
-      stdout.on('data', (data: Buffer) => {
-        buffer += data.toString();
+      stdout.setEncoding('utf8');
+      stdout.on('data', (data: string) => {
+        buffer += data;
 
         // Prevent buffer overflow by truncating if it exceeds the limit
         if (buffer.length > MAX_BUFFER_SIZE) {
@@ -599,17 +526,6 @@ export class MCP implements IAgentModule {
       });
     }
 
-    childProcess.on('error', (error) => {
-      this.logger.error(`MCP server error: ${name}`);
-      this.logger.debug('MCP server process error', {
-        serverName: name,
-        error: error.message,
-        hasStack: !!error.stack,
-      });
-      // Clean up associated resources
-      this.cleanupServerResources(name);
-    });
-
     childProcess.on('exit', (code, signal) => {
       this.logger.info(`MCP server exited: ${name}`);
       this.logger.debug('MCP server process exit', {
@@ -617,11 +533,12 @@ export class MCP implements IAgentModule {
         exitCode: code ?? null,
         signal: signal ?? null,
       });
-      // Clean up associated resources
-      this.cleanupServerResources(name);
+      // A server added again under this name has its own process and stays untouched
+      if (this.processes.get(name) === childProcess) this.cleanupServerResources(name);
     });
 
     this.processes.set(name, childProcess);
+    await started;
 
     // User-facing success message
     this.logger.info(`MCP server started: ${name}`);
@@ -632,26 +549,93 @@ export class MCP implements IAgentModule {
       processCount: this.processes.size,
     });
 
-    // Initialize
-    this.logger.debug(`Sending initialize message to MCP server: ${name}`);
-    this.sendToServer(name, {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: { name: 'astreus', version: '1.0.0' },
-      },
-    });
+    await this.connect(name);
+  }
 
-    // List tools
-    this.logger.debug(`Requesting tools list from MCP server: ${name}`);
-    this.sendToServer(name, {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/list',
+  /**
+   * MCP handshake: initialize, confirm, then load the tools. The server is ready to use when
+   * this resolves; when it fails, nothing of the server is left behind.
+   */
+  private async connect(name: string): Promise<void> {
+    try {
+      const { error } = await this.request(
+        name,
+        'initialize',
+        {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'astreus', version: '1.0.0' },
+        },
+        STARTUP_TIMEOUT
+      );
+      if (error) throw new Error(error.message);
+      await this.notify(name, 'notifications/initialized');
+
+      let cursor: MCPValue | undefined;
+      do {
+        const reply = await this.request(
+          name,
+          'tools/list',
+          cursor === undefined ? undefined : { cursor },
+          STARTUP_TIMEOUT
+        );
+        // A server that offers only resources or prompts does not know this method
+        if (reply.error) {
+          this.logger.debug('MCP server lists no tools', { name, error: reply.error.message });
+          break;
+        }
+        this.registerTools(name, reply.result?.tools ?? []);
+        cursor = reply.result?.nextCursor || undefined;
+      } while (cursor !== undefined);
+    } catch (error) {
+      const childProcess = this.processes.get(name);
+      this.remotes.get(name)?.close();
+      this.remotes.delete(name);
+      this.cleanupServerResources(name);
+      if (childProcess) this.stopProcess(childProcess);
+      throw new Error(
+        `MCP server '${name}' could not be initialized: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  /** Send a request and wait for its reply. Rejects on a timeout or when the server is gone. */
+  private request(
+    serverName: string,
+    method: string,
+    params: Record<string, MCPValue> | undefined,
+    timeoutMs: number
+  ): Promise<MCPMessage> {
+    const remote = this.remotes.get(serverName);
+    if (remote) return remote.request(method, params, timeoutMs);
+
+    return new Promise((resolve, reject) => {
+      if (!this.processes.get(serverName)?.stdin?.writable) {
+        reject(new Error(`Server '${serverName}' is not available`));
+        return;
+      }
+      const id = randomUUID();
+      const timeoutId = setTimeout(() => {
+        this.pendingRequests.delete(id);
+        reject(new DOMException(`${method} timed out after ${timeoutMs}ms`, 'TimeoutError'));
+      }, timeoutMs);
+      this.pendingRequests.set(id, { serverName, resolve, reject, timeoutId });
+      this.sendToServer(serverName, { jsonrpc: '2.0', id, method, params });
     });
+  }
+
+  private async notify(serverName: string, method: string): Promise<void> {
+    const remote = this.remotes.get(serverName);
+    if (remote) await remote.notify(method, STARTUP_TIMEOUT);
+    else this.sendToServer(serverName, { jsonrpc: '2.0', method });
+  }
+
+  private registerTools(serverName: string, tools: MCPTool[]): void {
+    this.logger.info(`Discovered ${tools.length} tools from ${serverName}`);
+    for (const tool of tools) {
+      this.tools.set(`${serverName}:${tool.name}`, tool);
+      this.logger.debug('Registered MCP tool', { serverName, toolName: tool.name });
+    }
   }
 
   public handleMessage(serverName: string, message: MCPMessage): void {
@@ -660,49 +644,18 @@ export class MCP implements IAgentModule {
     );
     this.logger.debug('Full MCP message', { serverName, message: JSON.stringify(message) });
 
-    // Handle tools/list response - can be either method response or result-only message
-    if (
-      (message.method === 'tools/list' || (message.id === 2 && message.result?.tools)) &&
-      message.result?.tools
-    ) {
-      // User-facing info log
-      this.logger.info(`Discovered ${message.result.tools.length} tools from ${serverName}`);
+    const pending =
+      typeof message.id === 'string' ? this.pendingRequests.get(message.id) : undefined;
+    if (pending?.serverName === serverName && !message.method) {
+      clearTimeout(pending.timeoutId);
+      this.pendingRequests.delete(String(message.id));
+      pending.resolve(message);
+      return;
+    }
 
-      this.logger.debug('Processing tools list from MCP server', {
-        serverName,
-        toolCount: message.result.tools.length,
-        toolNames: message.result.tools.map((t) => t.name),
-      });
-
-      for (const tool of message.result.tools) {
-        const toolKey = `${serverName}:${tool.name}`;
-        this.tools.set(toolKey, tool);
-
-        this.logger.debug(`Registered MCP tool: ${serverName}:${tool.name} - ${tool.description}`);
-        this.logger.debug('Registered MCP tool', {
-          serverName,
-          toolName: tool.name,
-          toolKey,
-          description: tool.description,
-        });
-      }
-
-      this.logger.info(
-        `MCP tools registration completed for ${serverName}: ${this.tools.size} total tools`
-      );
-      this.logger.debug('MCP tools registration completed', {
-        serverName,
-        totalTools: this.tools.size,
-        serverTools: Array.from(this.tools.keys()).filter((k) => k.startsWith(`${serverName}:`)),
-      });
-    } else if (message.result) {
-      this.logger.debug(`MCP message result from ${serverName}: ${JSON.stringify(message.result)}`);
-    } else if (message.error) {
-      this.logger.error(`MCP error from ${serverName}: ${JSON.stringify(message.error)}`);
-    } else {
-      this.logger.debug(
-        `MCP message from ${serverName} (no result/error): ${JSON.stringify(message)}`
-      );
+    // The server may check that this client is alive; it expects an answer
+    if (message.method === 'ping' && message.id !== undefined) {
+      this.sendToServer(serverName, { jsonrpc: '2.0', id: message.id, result: {} });
     }
   }
 
@@ -812,6 +765,7 @@ export class MCP implements IAgentModule {
       args: serverDef.args,
       env: serverDef.env,
       url: serverDef.url,
+      headers: serverDef.headers,
       cwd: serverDef.cwd,
     };
 
@@ -868,39 +822,20 @@ export class MCP implements IAgentModule {
       hasServerConfig: this.servers.has(name),
     });
 
-    // Remove message handler first to prevent memory leaks
-    const handler = this.messageHandlers.get(name);
     const childProcess = this.processes.get(name);
-    if (handler && childProcess?.stdout) {
-      childProcess.stdout.off('data', handler);
-      this.messageHandlers.delete(name);
-    }
-
-    if (childProcess) {
-      this.logger.debug('Killing MCP server process', {
-        name,
-        pid: childProcess.pid ?? 0,
-      });
-      childProcess.kill('SIGTERM');
-      this.processes.delete(name);
-    }
+    const removedTools = [...this.tools.keys()].filter((tool) => tool.startsWith(`${name}:`));
+    this.remotes.get(name)?.close();
+    this.remotes.delete(name);
     this.servers.delete(name);
-
-    // Remove tools from this server
-    const toolsToRemove: string[] = [];
-    for (const [toolName] of this.tools.entries()) {
-      if (toolName.startsWith(`${name}:`)) {
-        toolsToRemove.push(toolName);
-        this.tools.delete(toolName);
-      }
-    }
+    this.cleanupServerResources(name);
+    if (childProcess) this.stopProcess(childProcess);
 
     // User-facing success message
     this.logger.info(`MCP server removed: ${name}`);
 
     this.logger.debug('MCP server removed successfully', {
       name,
-      removedTools: toolsToRemove,
+      removedTools,
       remainingServers: this.servers.size,
       remainingTools: this.tools.size,
     });
@@ -1140,8 +1075,7 @@ export class MCP implements IAgentModule {
     });
 
     // Check if server exists (either from config or runtime)
-    const childProcess = this.processes.get(serverName);
-    if (!childProcess) {
+    if (!this.processes.has(serverName) && !this.remotes.has(serverName)) {
       this.logger.debug('MCP server not running, attempting to start', { serverName });
 
       // Try to start server if it exists
@@ -1166,144 +1100,37 @@ export class MCP implements IAgentModule {
       }
     }
 
-    return new Promise((resolve) => {
-      // Use UUID for unique message ID to avoid collisions with concurrent calls
-      const id = randomUUID();
-      const proc = this.processes.get(serverName);
-
-      if (!proc) {
-        this.logger.error(`MCP server not available: ${serverName}`);
-        this.logger.debug('MCP server process not available after start attempt', { serverName });
-        resolve({ content: [{ type: 'text', text: 'Server not available' }], isError: true });
-        return;
-      }
-
-      // Ensure stdout is available
-      const stdout = proc.stdout;
-      if (!stdout) {
-        this.logger.error(`MCP server stdout not available: ${serverName}`);
-        resolve({
-          content: [{ type: 'text', text: 'Server stdout not available' }],
-          isError: true,
-        });
-        return;
-      }
-
-      this.logger.debug('Setting up MCP tool call handler', {
+    try {
+      const { result, error } = await this.request(
         serverName,
+        'tools/call',
+        { name: actualToolName, arguments: args },
+        this.toolCallTimeout
+      );
+      if (error) {
+        this.logger.error(`MCP tool call failed: ${actualToolName}`);
+        return { content: [{ type: 'text', text: error.message }], isError: true };
+      }
+      if (!Array.isArray(result?.content)) {
+        return { content: [{ type: 'text', text: 'No result' }] };
+      }
+      this.logger.debug('MCP tool call successful', { serverName, actualToolName });
+      return result as unknown as MCPToolResult;
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      // Create normalized ToolError; both cases are recoverable, the model can try again
+      const toolError = new ToolError(
+        timedOut
+          ? `MCP tool '${actualToolName}' timed out after ${this.toolCallTimeout}ms`
+          : `MCP tool '${actualToolName}' failed: ${error instanceof Error ? error.message : String(error)}`,
         actualToolName,
-        callId: id,
-      });
-
-      let resolved = false;
-
-      const cleanup = () => {
-        if (!resolved) {
-          resolved = true;
-          stdout.off('data', handler);
-          const pendingCallback = this.pendingCallbacks.get(id);
-          if (pendingCallback) {
-            clearTimeout(pendingCallback.timeoutId);
-            this.pendingCallbacks.delete(id);
-          }
-        }
-      };
-
-      const handler = (data: Buffer) => {
-        if (resolved) return;
-
-        const lines = data.toString().split('\n');
-        for (const line of lines) {
-          if (line.trim()) {
-            try {
-              const response = JSON.parse(line);
-              if (response.id === id) {
-                cleanup();
-
-                const result = response.result ?? {
-                  content: [{ type: 'text', text: 'No result' }],
-                };
-                const isError = !!response.error;
-
-                if (isError) {
-                  this.logger.error(`MCP tool call failed: ${actualToolName}`);
-                  this.logger.debug('MCP tool call error response', {
-                    serverName,
-                    actualToolName,
-                    callId: id,
-                    error: response.error,
-                  });
-                } else {
-                  // User-facing success message
-                  this.logger.debug(`MCP tool completed: ${actualToolName}`);
-
-                  this.logger.debug('MCP tool call successful', {
-                    serverName,
-                    actualToolName,
-                    callId: id,
-                    hasContent: !!result.content,
-                  });
-                }
-
-                resolve(result);
-                return;
-              }
-            } catch (error) {
-              this.logger.debug('Failed to parse MCP tool response', {
-                serverName,
-                actualToolName,
-                callId: id,
-                line,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-          }
-        }
-      };
-
-      stdout.on('data', handler);
-
-      // Set up timeout with configurable duration
-      const timeoutId = setTimeout(() => {
-        if (!resolved) {
-          cleanup();
-
-          // Create normalized ToolError for timeout
-          const toolError = new ToolError(
-            `MCP tool '${actualToolName}' timed out after ${this.toolCallTimeout}ms`,
-            actualToolName,
-            'mcp',
-            'timeout',
-            true // Timeout errors are recoverable - can retry
-          );
-          this.logger.error(`MCP tool call timeout: ${actualToolName}`, toolError);
-          this.logger.debug('MCP tool call timeout', {
-            serverName,
-            actualToolName,
-            callId: id,
-            timeoutMs: this.toolCallTimeout,
-          });
-
-          resolve({ content: [{ type: 'text', text: toolError.message }], isError: true });
-        }
-      }, this.toolCallTimeout);
-
-      // Store callback for cleanup
-      this.pendingCallbacks.set(id, { resolve, timeoutId });
-
-      this.logger.debug('Sending MCP tool call request', {
-        serverName,
-        actualToolName,
-        callId: id,
-      });
-
-      this.sendToServer(serverName, {
-        jsonrpc: '2.0',
-        id,
-        method: 'tools/call',
-        params: { name: actualToolName, arguments: args },
-      });
-    });
+        'mcp',
+        timedOut ? 'timeout' : 'execution',
+        true
+      );
+      this.logger.error(`MCP tool call failed: ${actualToolName}`, toolError);
+      return { content: [{ type: 'text', text: toolError.message }], isError: true };
+    }
   }
 }
 
