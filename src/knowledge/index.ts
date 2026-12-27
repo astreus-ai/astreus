@@ -3,7 +3,12 @@ import { getLLMProvider } from '../llm';
 import { OpenAIProvider } from '../llm/providers/openai';
 import { GeminiProvider } from '../llm/providers/gemini';
 import { OllamaProvider } from '../llm/providers/ollama';
-import { KnowledgeDatabase, KnowledgeDatabaseConfig, getKnowledgeDatabase } from './storage';
+import {
+  KnowledgeChunkInput,
+  KnowledgeDatabase,
+  KnowledgeDatabaseConfig,
+  getKnowledgeDatabase,
+} from './storage';
 import { MetadataObject } from '../types';
 import { knowledgeTools } from './plugin';
 import { ToolDefinition } from '../plugin/types';
@@ -375,17 +380,7 @@ export class Knowledge implements IAgentModule {
 
     const db = await this.getDatabase();
 
-    // Add document first
-    const documentId = await db.addDocument(
-      this.agent.id,
-      title || 'Untitled Document',
-      content,
-      typeof metadata?.fileType === 'string' ? metadata.fileType : undefined,
-      typeof metadata?.fileSize === 'number' ? metadata.fileSize : undefined,
-      metadata
-    );
-
-    // Create and add chunks
+    // Embed every chunk before storing anything
     const chunks = this.chunkText(content);
 
     // User-facing info about chunk processing
@@ -398,6 +393,7 @@ export class Knowledge implements IAgentModule {
       firstChunkPreview: chunks.length > 0 ? chunks[0].slice(0, 100) + '...' : '(empty)',
     });
 
+    const embeddedChunks: KnowledgeChunkInput[] = [];
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
 
@@ -425,13 +421,23 @@ export class Knowledge implements IAgentModule {
         chunk,
         this.embeddingModel
       );
-      const embedding = embeddingResult.embedding;
 
-      await db.addChunk(documentId, this.agent.id, chunk, embedding, i, {
-        totalChunks: chunks.length,
-        ...metadata,
+      embeddedChunks.push({
+        content: chunk,
+        embedding: embeddingResult.embedding,
+        metadata: { totalChunks: chunks.length, ...metadata },
       });
     }
+
+    const documentId = await db.addDocument(
+      this.agent.id,
+      title || 'Untitled Document',
+      content,
+      embeddedChunks,
+      typeof metadata?.fileType === 'string' ? metadata.fileType : undefined,
+      typeof metadata?.fileSize === 'number' ? metadata.fileSize : undefined,
+      metadata
+    );
 
     // User-facing success message
     this.logger.info(`Knowledge document created successfully with ID: ${documentId}`);
@@ -588,7 +594,7 @@ export class Knowledge implements IAgentModule {
     this.logger.info(`Deleting knowledge document: ${documentId}`);
 
     const db = await this.getDatabase();
-    const result = await db.deleteDocument(documentId);
+    const result = await db.deleteDocument(this.agent.id, documentId);
 
     if (result) {
       this.logger.info(`Knowledge document ${documentId} deleted successfully`);
@@ -607,7 +613,7 @@ export class Knowledge implements IAgentModule {
 
   async deleteKnowledgeChunk(chunkId: string): Promise<boolean> {
     const db = await this.getDatabase();
-    return db.deleteChunk(chunkId);
+    return db.deleteChunk(this.agent.id, chunkId);
   }
 
   async clearKnowledge(): Promise<void> {
@@ -665,16 +671,6 @@ export class Knowledge implements IAgentModule {
       throw new Error('Invalid file path: invalid filename');
     }
 
-    // Check if document with same filename already exists for this agent
-    const db = await this.getDatabase();
-    const existingDocs = await db.getDocuments(this.agent.id);
-    const existingDoc = existingDocs.find((doc) => doc.title === fileName);
-
-    if (existingDoc) {
-      this.logger.info(`Skipping file: ${fileName} - already exists in knowledge base`);
-      return;
-    }
-
     this.logger.info(`Adding knowledge from file: ${fileName}`);
 
     const fileExtension = path.extname(resolvedPath).toLowerCase();
@@ -716,6 +712,19 @@ export class Knowledge implements IAgentModule {
       }
 
       const title = typeof metadata?.title === 'string' ? metadata.title : fileName;
+
+      // Skip a file this agent already has. The name alone is not enough: different files share
+      // names like README.md. A document without chunks is not searchable, so it does not count.
+      const db = await this.getDatabase();
+      const existingDocs = await db.getDocuments(this.agent.id);
+      if (
+        existingDocs.some(
+          (doc) => doc.title === title && doc.content === content && doc.chunk_count > 0
+        )
+      ) {
+        this.logger.info(`Skipping file: ${fileName} - already exists in knowledge base`);
+        return;
+      }
 
       const fileMetadata = {
         ...metadata,

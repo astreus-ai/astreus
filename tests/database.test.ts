@@ -13,6 +13,7 @@ import { createKnexConfig, getPoolManager } from '../src/database/knex';
 import { migrateContextJsonEnvelope } from '../src/database/migrations';
 import { getEncryptionService, resetEncryptionService } from '../src/database/encryption';
 import { decryptSensitiveFields, encryptSensitiveFields } from '../src/database/utils';
+import { Agent } from '../src/agent';
 import { ContextStorage } from '../src/context/storage';
 import { Logger, initializeLoggerSync } from '../src/logger';
 import type { DatabaseConfig } from '../src/database/types';
@@ -702,6 +703,38 @@ test('PostgreSQL: plaintext graph/node/edge metadata retains driver objects thro
   assert.deepEqual(repeated?.config.metadata, metadata);
   assert.deepEqual(repeated?.nodes[0].metadata, metadata);
   assert.deepEqual(repeated?.edges[0].metadata, metadata);
+  await database.disconnect();
+});
+
+test('PostgreSQL: agents and their memories work like on SQLite', async (t) => {
+  if (postgresSkipReason) return t.skip(postgresSkipReason);
+  configureEncryption(false);
+  const database = await initializeDatabase({ connectionString: postgresUrl }, logger);
+  databases.add(database);
+  const start = Date.now();
+  const agent = await Agent.create({ name: `pg-${randomUUID()}`, memory: true });
+  assert.ok(Math.abs((agent.config.createdAt?.getTime() ?? 0) - start) < 5000);
+
+  const first = await agent.addMemory('Discount is 50% today');
+  await delay(15);
+  const middle = new Date();
+  await delay(15);
+  await agent.addMemory('Discount is 500 today');
+  const contents = (memories: { content: string }[]) => memories.map(({ content }) => content);
+  assert.deepEqual(contents(await agent.searchMemories('50%')), ['Discount is 50% today']);
+  assert.deepEqual(contents(await agent.listMemories({ endDate: middle })), [
+    'Discount is 50% today',
+  ]);
+  const updated = await agent.updateMemory(first.id, { content: 'Discount is over' });
+  assert.ok(updated && updated.updatedAt.getTime() > first.updatedAt.getTime());
+
+  // The same name again updates the stored agent
+  const again = await Agent.create({ name: agent.name, description: 'Second' });
+  assert.equal(again.id, agent.id);
+  assert.equal(again.config.description, 'Second');
+  assert.equal(await database.deleteAgent(agent.id), true);
+  await again.destroy();
+  await agent.destroy();
   await database.disconnect();
 });
 

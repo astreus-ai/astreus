@@ -6,6 +6,7 @@ import { Logger } from '../logger/types';
 import { DEFAULT_MEMORY_CONFIG } from './defaults';
 import { Knex } from 'knex';
 import { getEncryptionService } from '../database/encryption';
+import { parseTimestamp, toTimestamp } from '../database/timestamps';
 import { encryptSensitiveFields, decryptSensitiveFields } from '../database/utils';
 import { getLLM } from '../llm';
 
@@ -474,6 +475,8 @@ export class Memory implements IAgentModule {
       content,
       embedding: embedding ? JSON.stringify(embedding) : null,
       metadata: metadata ? JSON.stringify(metadata) : null,
+      created_at: toTimestamp(this.getKnex()),
+      updated_at: toTimestamp(this.getKnex()),
     };
 
     if (!this.knex) {
@@ -586,56 +589,32 @@ export class Memory implements IAgentModule {
     const limit = options?.limit ?? 10;
     const offset = options?.offset ?? 0;
 
-    let dbQuery = this.knex(tableName)
-      .where({ agentId: this.agent.id })
-      .orderBy('created_at', 'desc')
-      .limit(limit)
-      .offset(offset);
-
-    // Apply graphId/taskId/sessionId filters for memory isolation
-    if (options?.graphId !== undefined) {
-      dbQuery = dbQuery.andWhere({ graphId: options.graphId });
-    }
-
-    if (options?.taskId !== undefined) {
-      dbQuery = dbQuery.andWhere({ taskId: options.taskId });
-    }
-
-    if (options?.sessionId !== undefined) {
-      dbQuery = dbQuery.andWhere({ sessionId: options.sessionId });
-    }
+    let dbQuery = this.applyFilters(
+      this.knex<MemoryDbRow>(tableName).where({ agentId: this.agent.id }),
+      options
+    );
+    dbQuery = this.orderByTime(dbQuery, 'created_at', 'desc');
 
     // When encryption is enabled, we can't search encrypted content directly in SQL
     // We need to retrieve all memories and search after decryption
     if (this.encryption.isEnabled()) {
       // Remove the SQL LIKE search and do it in memory after decryption
-      if (options?.startDate) {
-        dbQuery = dbQuery.where('created_at', '>=', options.startDate);
-      }
-
-      if (options?.endDate) {
-        dbQuery = dbQuery.where('created_at', '<=', options.endDate);
-      }
-
       // Get all memories for this agent (with date filters if applicable)
       // Apply bounds limit to prevent unbounded memory growth
       const allMemories = await dbQuery.limit(Memory.MAX_MEMORIES_FETCH);
 
       // Decrypt and search in memory
-      const matchingMemories: Record<
-        string,
-        string | number | boolean | Date | null | undefined
-      >[] = [];
+      const matchingMemories: MemoryType[] = [];
       for (const memory of allMemories) {
         try {
-          const decryptedMemory = await decryptSensitiveFields(memory, 'memories');
+          const decryptedMemory = await decryptSensitiveFields({ ...memory }, 'memories');
           if (
             decryptedMemory.content &&
             typeof decryptedMemory.content === 'string' &&
             decryptedMemory.content.toLowerCase().includes(query.toLowerCase())
           ) {
-            matchingMemories.push(decryptedMemory);
-            if (matchingMemories.length >= limit) break;
+            matchingMemories.push(this.formatMemory(decryptedMemory as MemoryDbRow));
+            if (matchingMemories.length >= offset + limit) break;
           }
         } catch {
           // Handle unencrypted data gracefully - skip on decryption failure
@@ -645,6 +624,9 @@ export class Memory implements IAgentModule {
         }
       }
 
+      // The offset counts matches, so it can only apply after the search
+      matchingMemories.splice(0, offset);
+
       // User-facing result summary
       this.logger.info(
         `Found ${matchingMemories.length} matching ${matchingMemories.length === 1 ? 'memory' : 'memories'}`
@@ -652,26 +634,20 @@ export class Memory implements IAgentModule {
 
       this.logger.debug(`Found ${matchingMemories.length} memories`, {
         resultCount: matchingMemories.length,
-        sampleIds: matchingMemories.slice(0, 3).map((m) => Number(m.id)),
+        sampleIds: matchingMemories.slice(0, 3).map((m) => m.id),
         hasResults: matchingMemories.length > 0,
       });
 
-      return matchingMemories.map((memory) => this.formatMemory(memory as unknown as MemoryDbRow));
+      return matchingMemories;
     } else {
       // Encryption not enabled, use traditional SQL search
       // Escape special SQL LIKE characters to prevent injection
       const escapedQuery = query.replace(/[%_\\]/g, '\\$&');
-      dbQuery = dbQuery.where('content', 'like', `%${escapedQuery}%`);
-
-      if (options?.startDate) {
-        dbQuery = dbQuery.where('created_at', '>=', options.startDate);
-      }
-
-      if (options?.endDate) {
-        dbQuery = dbQuery.where('created_at', '<=', options.endDate);
-      }
-
-      const memories = await dbQuery;
+      // SQLite has no escape character unless the query names one
+      const memories = await dbQuery
+        .whereRaw("content like ? escape '\\'", [`%${escapedQuery}%`])
+        .limit(limit)
+        .offset(offset);
 
       // User-facing result summary
       this.logger.info(
@@ -680,7 +656,7 @@ export class Memory implements IAgentModule {
 
       this.logger.debug(`Found ${memories.length} memories`, {
         resultCount: memories.length,
-        sampleIds: memories.slice(0, 3).map((m) => Number(m.id)),
+        sampleIds: memories.slice(0, 3).map((m) => m.id),
         hasResults: memories.length > 0,
       });
 
@@ -726,44 +702,24 @@ export class Memory implements IAgentModule {
     }
     const orderDirection = options?.order === 'asc' ? 'asc' : 'desc';
 
-    let query = this.knex(tableName)
-      .where({ agentId: this.agent.id })
-      .orderBy(orderColumn, orderDirection)
+    const memories = await this.orderByTime(
+      this.applyFilters(
+        this.knex<MemoryDbRow>(tableName).where({ agentId: this.agent.id }),
+        options
+      ),
+      orderColumn,
+      orderDirection
+    )
       .limit(limit)
       .offset(offset);
-
-    if (options?.graphId !== undefined) {
-      query = query.andWhere({ graphId: options.graphId });
-    }
-
-    if (options?.taskId !== undefined) {
-      query = query.andWhere({ taskId: options.taskId });
-    }
-
-    if (options?.sessionId !== undefined) {
-      query = query.andWhere({ sessionId: options.sessionId });
-    }
-
-    if (options?.startDate) {
-      query = query.where('created_at', '>=', options.startDate);
-    }
-
-    if (options?.endDate) {
-      query = query.where('created_at', '<=', options.endDate);
-    }
-
-    const memories = await query;
 
     // Decrypt memories if encryption is enabled
     if (this.encryption.isEnabled()) {
       const decryptedMemories = await Promise.all(
         memories.map(async (memory) => {
           try {
-            const decrypted = await decryptSensitiveFields(
-              memory as Record<string, string | number | boolean | null>,
-              'memories'
-            );
-            return this.formatMemory(decrypted as unknown as MemoryDbRow);
+            const decrypted = await decryptSensitiveFields({ ...memory }, 'memories');
+            return this.formatMemory(decrypted as MemoryDbRow);
           } catch {
             // Handle unencrypted data gracefully
             this.logger.warn('Failed to decrypt memory during list, returning raw data', {
@@ -777,6 +733,43 @@ export class Memory implements IAgentModule {
     } else {
       return memories.map((memory) => this.formatMemory(memory));
     }
+  }
+
+  /** Limit a query to the graph, task, session and time range that were asked for. */
+  private applyFilters(
+    query: Knex.QueryBuilder<MemoryDbRow, MemoryDbRow[]>,
+    options?: MemorySearchOptions
+  ): Knex.QueryBuilder<MemoryDbRow, MemoryDbRow[]> {
+    for (const column of ['graphId', 'taskId', 'sessionId'] as const) {
+      const value = options?.[column];
+      if (value !== undefined) query = query.andWhere(column, value);
+    }
+    if (options?.startDate) {
+      query = query.andWhere('created_at', '>=', toTimestamp(this.getKnex(), options.startDate));
+    }
+    if (options?.endDate) {
+      query = query.andWhere('created_at', '<=', toTimestamp(this.getKnex(), options.endDate));
+    }
+    return query;
+  }
+
+  /** Order by time, and by insertion where SQLite rows share a timestamp. */
+  private orderByTime(
+    query: Knex.QueryBuilder<MemoryDbRow, MemoryDbRow[]>,
+    column: string,
+    direction: 'asc' | 'desc'
+  ): Knex.QueryBuilder<MemoryDbRow, MemoryDbRow[]> {
+    const ordered = query.orderBy(column, direction);
+    return this.getKnex().client.dialect === 'sqlite3'
+      ? ordered.orderBy('rowid', direction)
+      : ordered;
+  }
+
+  private getKnex(): Knex {
+    if (!this.knex) {
+      throw new Error('Database not initialized');
+    }
+    return this.knex;
   }
 
   /**
@@ -819,7 +812,7 @@ export class Memory implements IAgentModule {
 
       const [memory] = await this.knex(tableName)
         .where({ id, agentId: this.agent.id })
-        .update(encryptedUpdateData)
+        .update({ ...encryptedUpdateData, updated_at: toTimestamp(this.knex) })
         .returning('*');
 
       if (!memory) return null;
@@ -897,8 +890,8 @@ export class Memory implements IAgentModule {
 
     this.logger.debug('Vector similarity search for memories', {
       query,
-      threshold: options?.similarityThreshold || 0.7,
-      limit: options?.limit || 10,
+      threshold: options?.similarityThreshold ?? 0.7,
+      limit: options?.limit ?? 10,
       agentId: this.agent.id,
     });
 
@@ -921,8 +914,9 @@ export class Memory implements IAgentModule {
     const threshold = options?.similarityThreshold ?? 0.7;
     const pageSize = options?.pageSize || 100;
 
-    // For SQLite: Calculate similarity in memory with pagination (prevents memory leak)
-    // For PostgreSQL: Use pgvector for efficient similarity search
+    // Compare every memory in pages and keep only the best ones, so the closest match is found
+    // however old it is
+    const wanted = (options?.offset ?? 0) + limit;
     const memoriesWithSimilarity: Array<{
       memory: MemoryDbRow;
       similarity: number;
@@ -931,11 +925,15 @@ export class Memory implements IAgentModule {
     let hasMore = true;
 
     // Paginated fetch to prevent loading all memories into memory at once
-    while (hasMore && memoriesWithSimilarity.length < limit * 10) {
-      const batch = await this.knex(tableName)
-        .where({ agentId: this.agent.id })
-        .whereNotNull('embedding')
-        .orderBy('created_at', 'desc')
+    while (hasMore) {
+      const batch = await this.orderByTime(
+        this.applyFilters(
+          this.knex<MemoryDbRow>(tableName).where({ agentId: this.agent.id }),
+          options
+        ).whereNotNull('embedding'),
+        'created_at',
+        'desc'
+      )
         .limit(pageSize)
         .offset(offset);
 
@@ -961,16 +959,11 @@ export class Memory implements IAgentModule {
 
       offset += pageSize;
 
-      // Early exit if we have enough high-similarity results
-      if (memoriesWithSimilarity.length >= limit * 2) {
-        break;
-      }
+      memoriesWithSimilarity.sort((a, b) => b.similarity - a.similarity);
+      memoriesWithSimilarity.length = Math.min(memoriesWithSimilarity.length, wanted);
     }
 
-    // Sort by similarity and take top results
-    const topResults = memoriesWithSimilarity
-      .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, limit);
+    const topResults = memoriesWithSimilarity.slice(options?.offset ?? 0);
 
     // Decrypt and format results
     const decryptedMemories = await Promise.all(
@@ -1214,8 +1207,8 @@ export class Memory implements IAgentModule {
       content: memory.content,
       embedding: parsedEmbedding,
       metadata: parsedMetadata,
-      createdAt: new Date(memory.created_at),
-      updatedAt: new Date(memory.updated_at),
+      createdAt: parseTimestamp(memory.created_at),
+      updatedAt: parseTimestamp(memory.updated_at),
     };
   }
 

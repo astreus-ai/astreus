@@ -9,6 +9,7 @@ import { Logger } from '../logger/types';
 import { getLogger } from '../logger';
 import { getEncryptionService } from './encryption';
 import { encryptSensitiveFields, decryptSensitiveFields } from './utils';
+import { parseTimestamp, toTimestamp } from './timestamps';
 import { validateEncryptionConsistency } from './sensitive-fields';
 
 export { SCHEMA_VERSION } from './migrations';
@@ -34,8 +35,12 @@ interface AgentDbRow {
   compressionRatio?: number;
   compressionStrategy?: string;
   debug: boolean;
-  created_at: string;
-  updated_at: string;
+  created_at: string | Date; // PostgreSQL returns a Date
+  updated_at: string | Date;
+}
+
+function isTimestamp(value: unknown): value is string | Date {
+  return typeof value === 'string' || value instanceof Date;
 }
 
 /**
@@ -47,8 +52,8 @@ function isValidAgentDbRow(obj: unknown): obj is AgentDbRow {
   return (
     typeof row.id === 'string' &&
     typeof row.name === 'string' &&
-    typeof row.created_at === 'string' &&
-    typeof row.updated_at === 'string'
+    isTimestamp(row.created_at) &&
+    isTimestamp(row.updated_at)
   );
 }
 
@@ -913,7 +918,10 @@ export class Database {
     const updateDataForEncryption = Object.fromEntries(
       Object.entries(updateData).filter(([, value]) => value !== undefined)
     ) as Record<string, string | number | boolean | null | undefined | Date>;
-    const encryptedUpdateData = await encryptSensitiveFields(updateDataForEncryption, 'agents');
+    const encryptedUpdateData = {
+      ...(await encryptSensitiveFields(updateDataForEncryption, 'agents')),
+      updated_at: toTimestamp(this.knex),
+    };
 
     let agent: AgentDbRow | undefined;
 
@@ -1008,8 +1016,8 @@ export class Database {
           : undefined;
       })(),
       debug: Boolean(agent.debug), // Convert SQLite 0/1 to boolean
-      createdAt: new Date(agent.created_at),
-      updatedAt: new Date(agent.updated_at),
+      createdAt: parseTimestamp(agent.created_at),
+      updatedAt: parseTimestamp(agent.updated_at),
     };
   }
 }

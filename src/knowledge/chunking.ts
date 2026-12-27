@@ -11,13 +11,14 @@ export function splitSentences(text: string): string[] {
     .filter((sentence) => sentence.length > 0);
 }
 
-/** Chunks shorter than this carry too little context to be useful for retrieval. */
+/** A chunk shorter than this carries too little context by itself and joins the previous one. */
 export const MIN_CHUNK_LENGTH = 50;
 
 /**
  * Group sentences into chunks of about `chunkSize` characters. Each new chunk
  * starts with the last words of the previous one, in proportion to
  * `chunkOverlap / chunkSize`, so context carries across chunk boundaries.
+ * No text is dropped, however short.
  */
 export function chunkText(text: string, chunkSize: number, chunkOverlap: number): string[] {
   const chunks: string[] = [];
@@ -40,5 +41,12 @@ export function chunkText(text: string, chunkSize: number, chunkOverlap: number)
     chunks.push(currentChunk.trim());
   }
 
-  return chunks.filter((chunk) => chunk.length >= MIN_CHUNK_LENGTH);
+  return chunks.reduce<string[]>((merged, chunk) => {
+    if (chunk.length < MIN_CHUNK_LENGTH && merged.length > 0) {
+      merged[merged.length - 1] += ` ${chunk}`;
+    } else {
+      merged.push(chunk);
+    }
+    return merged;
+  }, []);
 }

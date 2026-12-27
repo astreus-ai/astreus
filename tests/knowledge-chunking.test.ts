@@ -54,6 +54,12 @@ test('chunkText splits at sentence boundaries and carries overlap into the next 
   assert.ok(chunks[0].endsWith(overlap));
 });
 
-test('chunkText drops chunks too short to be useful', () => {
-  assert.deepEqual(chunkText('Too short.', 1000, 0), []);
+test('chunkText keeps short text and joins a short ending to the previous chunk', () => {
+  assert.deepEqual(chunkText('Too short.', 1000, 0), ['Too short.']);
+
+  const paragraph = `${'word '.repeat(18)}end.`;
+  assert.deepEqual(chunkText(`${paragraph} The code is ZX-81.`, 100, 0), [
+    `${paragraph} The code is ZX-81.`,
+  ]);
+  assert.deepEqual(chunkText('   ', 1000, 0), []);
 });

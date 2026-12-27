@@ -1,9 +1,12 @@
 import { Pool } from 'pg';
 import { MetadataObject } from '../types';
 import { getLogger } from '../logger';
-import { getEncryptionService } from '../database/encryption';
-import { getSensitiveFields } from '../database/sensitive-fields';
-import { countTokens } from '../database/utils';
+import {
+  countTokens,
+  decryptSensitiveFields,
+  encryptSensitiveFields,
+  parseStoredJson,
+} from '../database/utils';
 
 interface KnowledgeSearchResult {
   id: number;
@@ -44,6 +47,12 @@ interface KnowledgeChunk {
   created_at: string;
 }
 
+export interface KnowledgeChunkInput {
+  content: string;
+  embedding: number[];
+  metadata?: MetadataObject;
+}
+
 export interface KnowledgeDatabaseConfig {
   url?: string;
   embeddingProvider?: {
@@ -64,7 +73,6 @@ export class KnowledgeDatabase {
   private embeddingDimensions: number | null = null;
   private tableDimensions: number | null = null;
   private logger = getLogger();
-  private encryption = getEncryptionService();
 
   constructor(config?: KnowledgeDatabaseConfig) {
     const connectionString = config?.url || process.env.KNOWLEDGE_DB_URL;
@@ -77,6 +85,11 @@ export class KnowledgeDatabase {
       connectionString,
       ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
     });
+    // An idle connection that drops (database restart, network loss) is reported here. Without a
+    // listener Node ends the process; the pool itself replaces the connection on the next query.
+    this.pool.on('error', (error) => {
+      this.logger.error('Idle knowledge database connection failed', error);
+    });
 
     this.embeddingProvider = config?.embeddingProvider || null;
     this.embeddingModel = config?.embeddingModel || null;
@@ -86,109 +99,16 @@ export class KnowledgeDatabase {
   }
 
   /**
-   * Encrypt sensitive knowledge fields before storing
+   * Decrypt a row read from a knowledge table and return its metadata as an object
    */
-  private async encryptKnowledgeData(
-    data: Record<string, string | number | boolean | null>,
+  private async decryptRow<T extends Record<string, unknown>>(
+    row: T,
     tableName: string
-  ): Promise<Record<string, string | number | boolean | null>> {
-    if (!this.encryption.isEnabled()) {
-      return data;
-    }
-
-    const encrypted = { ...data };
-
-    // Get sensitive fields from centralized configuration
-    const fieldsToEncrypt = getSensitiveFields(tableName);
-
-    for (const field of fieldsToEncrypt) {
-      if (encrypted[field] !== undefined && encrypted[field] !== null) {
-        if (field === 'metadata' && typeof encrypted[field] === 'object') {
-          // Handle JSON metadata fields
-          encrypted[field] = await this.encryption.encryptJSON(
-            encrypted[field],
-            `${tableName}.${field}`
-          );
-        } else {
-          // Handle string fields
-          encrypted[field] = await this.encryption.encrypt(
-            String(encrypted[field]),
-            `${tableName}.${field}`
-          );
-        }
-      }
-    }
-
-    return encrypted;
-  }
-
-  /**
-   * Decrypt sensitive knowledge fields after retrieving
-   */
-  private async decryptKnowledgeData(
-    data: Record<string, string | number | boolean | null>,
-    tableName: string
-  ): Promise<Record<string, string | number | boolean | null>> {
-    if (!this.encryption.isEnabled() || !data) {
-      return data;
-    }
-
-    const decrypted = { ...data };
-
-    // Get sensitive fields from centralized configuration
-    const fieldsToDecrypt = getSensitiveFields(tableName);
-
-    for (const field of fieldsToDecrypt) {
-      if (decrypted[field] !== undefined && decrypted[field] !== null) {
-        if (field === 'metadata') {
-          // Handle JSON metadata fields
-          try {
-            const decryptedMetadata = await this.encryption.decryptJSON(
-              String(decrypted[field]),
-              `${tableName}.${field}`
-            );
-            // Handle null/undefined decryption result gracefully
-            if (decryptedMetadata !== null && decryptedMetadata !== undefined) {
-              decrypted[field] = JSON.stringify(decryptedMetadata);
-            } else {
-              // Keep original value if decryption returns null (might be unencrypted data)
-              this.logger.debug(
-                `Decryption returned null for ${tableName}.${field}, keeping original value`
-              );
-            }
-          } catch (metadataError) {
-            // Handle unencrypted data gracefully - keep original value
-            this.logger.debug(`Failed to decrypt ${tableName}.${field}, keeping original value`, {
-              error: metadataError instanceof Error ? metadataError.message : String(metadataError),
-            });
-          }
-        } else {
-          // Handle string fields
-          try {
-            const decryptedValue = await this.encryption.decrypt(
-              String(decrypted[field]),
-              `${tableName}.${field}`
-            );
-            // Handle null/undefined decryption result gracefully
-            if (decryptedValue !== null && decryptedValue !== undefined) {
-              decrypted[field] = decryptedValue;
-            } else {
-              // Keep original value if decryption returns null
-              this.logger.debug(
-                `Decryption returned null for ${tableName}.${field}, keeping original value`
-              );
-            }
-          } catch (fieldError) {
-            // Handle unencrypted data gracefully - keep original value
-            this.logger.debug(`Failed to decrypt ${tableName}.${field}, keeping original value`, {
-              error: fieldError instanceof Error ? fieldError.message : String(fieldError),
-            });
-          }
-        }
-      }
-    }
-
-    return decrypted;
+  ): Promise<T> {
+    const decrypted = { ...row, ...(await decryptSensitiveFields(row, tableName)) };
+    return 'metadata' in decrypted
+      ? { ...decrypted, metadata: parseStoredJson(decrypted.metadata, `${tableName}.metadata`) }
+      : decrypted;
   }
 
   async initialize(): Promise<void> {
@@ -220,7 +140,7 @@ export class KnowledgeDatabase {
         CREATE TABLE IF NOT EXISTS knowledge_documents (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           agent_id UUID NOT NULL,
-          title VARCHAR(255),
+          title TEXT,
           content TEXT NOT NULL,
           file_type VARCHAR(20),
           file_size INTEGER,
@@ -231,6 +151,16 @@ export class KnowledgeDatabase {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
       `);
+
+      // Tables created as VARCHAR(255) are too narrow for longer titles once encrypted
+      const titleColumn = await client.query(`
+        SELECT data_type FROM information_schema.columns
+        WHERE table_schema = current_schema()
+        AND table_name = 'knowledge_documents' AND column_name = 'title'
+      `);
+      if (titleColumn.rows[0]?.data_type === 'character varying') {
+        await client.query('ALTER TABLE knowledge_documents ALTER COLUMN title TYPE TEXT');
+      }
 
       // Handle chunks table with dynamic dimensions
       const chunksTableExists = await client.query(`
@@ -272,7 +202,9 @@ export class KnowledgeDatabase {
             this.logger.info(
               'To force recreation with data loss, you can manually drop the table.'
             );
-            // Don't auto-drop if there's data - let user decide
+            // Don't auto-drop if there's data - let user decide. End the transaction first:
+            // the connection goes back to the pool and later writes on it must be committed.
+            await client.query('COMMIT');
             return;
           } else {
             this.logger.info('Table is empty, safely recreating with new dimensions...');
@@ -389,128 +321,99 @@ export class KnowledgeDatabase {
     }
   }
 
+  /**
+   * Store a document together with its embedded chunks. Both are written in one transaction,
+   * so a failure never leaves a document behind that looks stored but cannot be searched.
+   */
   async addDocument(
     agentId: string, // UUID
     title: string,
     content: string,
+    chunks: KnowledgeChunkInput[],
     fileType?: string,
     fileSize?: number,
     metadata?: MetadataObject
   ): Promise<string> {
     // Returns UUID
-    const client = await this.pool.connect();
-    try {
-      const tokenCount = countTokens(content);
-
-      // Prepare data for encryption
-      const documentData = {
-        agent_id: agentId,
-        title,
-        content,
-        file_type: fileType,
-        file_size: fileSize,
-        metadata: metadata || {},
-        token_count: tokenCount,
-      };
-
-      // Remove undefined values before encryption
-      const cleanedDocumentData = Object.fromEntries(
-        Object.entries(documentData).filter(([, value]) => value !== undefined)
-      ) as Record<string, string | number | boolean | null>;
-
-      // Encrypt sensitive fields
-      const encryptedData = await this.encryptKnowledgeData(
-        cleanedDocumentData,
-        'knowledge_documents'
-      );
-
-      const result = await client.query(
-        `INSERT INTO knowledge_documents (agent_id, title, content, file_type, file_size, metadata, token_count) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7) 
-         RETURNING id`,
-        [
-          encryptedData.agent_id,
-          encryptedData.title,
-          encryptedData.content,
-          encryptedData.file_type,
-          encryptedData.file_size,
-          encryptedData.metadata,
-          encryptedData.token_count,
-        ]
-      );
-      return result.rows[0].id;
-    } finally {
-      client.release();
-    }
-  }
-
-  async addChunk(
-    documentId: string, // UUID
-    agentId: string, // UUID
-    content: string,
-    embedding: number[],
-    chunkIndex: number,
-    metadata?: MetadataObject
-  ): Promise<string> {
-    // Returns UUID
     // Check dimension compatibility
-    if (this.tableDimensions && embedding.length !== this.tableDimensions) {
-      throw new Error(
-        `Embedding dimension mismatch: got ${embedding.length} dimensions but table expects ${this.tableDimensions}. ` +
-          `Current embedding provider: ${this.embeddingProvider?.name || 'unknown'} (${this.embeddingDimensions} dimensions). ` +
-          `Please ensure embedding provider matches table schema or recreate table.`
-      );
+    for (const { embedding } of chunks) {
+      if (this.tableDimensions && embedding.length !== this.tableDimensions) {
+        throw new Error(
+          `Embedding dimension mismatch: got ${embedding.length} dimensions but table expects ${this.tableDimensions}. ` +
+            `Current embedding provider: ${this.embeddingProvider?.name || 'unknown'} (${this.embeddingDimensions} dimensions). ` +
+            `Please ensure embedding provider matches table schema or recreate table.`
+        );
+      }
     }
+
+    // Encrypt sensitive fields; encrypted metadata stays valid JSON for the JSONB columns
+    const document = await encryptSensitiveFields(
+      { title, content, metadata: JSON.stringify(metadata || {}) },
+      'knowledge_documents'
+    );
+    const chunkRows = await Promise.all(
+      chunks.map((chunk) =>
+        encryptSensitiveFields(
+          {
+            content: chunk.content,
+            metadata: JSON.stringify(chunk.metadata || {}),
+            tokenCount: countTokens(chunk.content),
+            embedding: `[${chunk.embedding.join(',')}]`, // Kept unencrypted for vector search
+          },
+          'knowledge_chunks'
+        )
+      )
+    );
 
     const client = await this.pool.connect();
     try {
-      const tokenCount = countTokens(content);
-
-      // Prepare data for encryption
-      const chunkData = {
-        document_id: documentId,
-        agent_id: agentId,
-        content,
-        token_count: tokenCount,
-        chunk_index: chunkIndex,
-        embedding: `[${embedding.join(',')}]`, // Keep embedding as is - it's not sensitive
-        metadata: metadata || {},
-      };
-
-      // Convert metadata to string for encryption compatibility
-      const cleanedChunkData = {
-        ...chunkData,
-        metadata: JSON.stringify(chunkData.metadata),
-      } as Record<string, string | number | boolean | null>;
-
-      // Encrypt sensitive fields (not embedding)
-      const encryptedData = await this.encryptKnowledgeData(cleanedChunkData, 'knowledge_chunks');
+      await client.query('BEGIN');
 
       const result = await client.query(
-        `INSERT INTO knowledge_chunks (document_id, agent_id, content, token_count, chunk_index, embedding, metadata) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7) 
+        `INSERT INTO knowledge_documents (agent_id, title, content, file_type, file_size, metadata, token_count, chunk_count) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) 
          RETURNING id`,
         [
-          encryptedData.document_id,
-          encryptedData.agent_id,
-          encryptedData.content,
-          encryptedData.token_count,
-          encryptedData.chunk_index,
-          encryptedData.embedding,
-          encryptedData.metadata,
+          agentId,
+          document.title,
+          document.content,
+          fileType,
+          fileSize,
+          document.metadata,
+          countTokens(content),
+          chunks.length,
         ]
       );
+      const documentId: string = result.rows[0].id;
 
-      // Update document chunk count
-      await client.query(
-        `UPDATE knowledge_documents 
-         SET chunk_count = (SELECT COUNT(*) FROM knowledge_chunks WHERE document_id = $1),
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $1`,
-        [documentId]
-      );
+      for (const [chunkIndex, chunk] of chunkRows.entries()) {
+        await client.query(
+          `INSERT INTO knowledge_chunks (document_id, agent_id, content, token_count, chunk_index, embedding, metadata) 
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            documentId,
+            agentId,
+            chunk.content,
+            chunk.tokenCount,
+            chunkIndex,
+            chunk.embedding,
+            chunk.metadata,
+          ]
+        );
+      }
 
-      return result.rows[0].id;
+      await client.query('COMMIT');
+      return documentId;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        this.logger.error(
+          'Failed to rollback knowledge document insert',
+          rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError))
+        );
+      }
+      throw error;
     } finally {
       client.release();
     }
@@ -545,47 +448,26 @@ export class KnowledgeDatabase {
         [`[${embedding.join(',')}]`, agentId, threshold, limit]
       );
 
-      // Decrypt sensitive fields in search results
-      if (this.encryption.isEnabled()) {
-        const decryptedResults = await Promise.all(
-          result.rows.map(async (row) => {
-            try {
-              // Decrypt chunk content and metadata
-              const decryptedChunk = await this.decryptKnowledgeData(
-                { content: row.content, metadata: row.chunk_metadata },
-                'knowledge_chunks'
-              );
+      return await Promise.all(
+        result.rows.map(async (row) => {
+          const chunk = await this.decryptRow(
+            { content: row.content, metadata: row.chunk_metadata },
+            'knowledge_chunks'
+          );
+          const document = await this.decryptRow(
+            { title: row.document_title, metadata: row.document_metadata },
+            'knowledge_documents'
+          );
 
-              // Decrypt document title and metadata
-              const decryptedDoc = await this.decryptKnowledgeData(
-                {
-                  title: row.document_title,
-                  metadata: row.document_metadata,
-                },
-                'knowledge_documents'
-              );
-
-              return {
-                ...row,
-                content: decryptedChunk.content,
-                chunk_metadata: decryptedChunk.metadata,
-                document_title: decryptedDoc.title,
-                document_metadata: decryptedDoc.metadata,
-              };
-            } catch {
-              // Handle unencrypted data gracefully
-              this.logger.debug('Failed to decrypt knowledge search result', {
-                chunkId: row.id,
-                documentId: row.document_id,
-              });
-              return row;
-            }
-          })
-        );
-        return decryptedResults;
-      }
-
-      return result.rows;
+          return {
+            ...row,
+            content: chunk.content,
+            chunk_metadata: chunk.metadata,
+            document_title: document.title,
+            document_metadata: document.metadata,
+          };
+        })
+      );
     } finally {
       client.release();
     }
@@ -602,23 +484,9 @@ export class KnowledgeDatabase {
         [agentId]
       );
 
-      // Decrypt sensitive fields in documents
-      if (this.encryption.isEnabled()) {
-        const decryptedDocuments = await Promise.all(
-          result.rows.map(async (document) => {
-            try {
-              return await this.decryptKnowledgeData(document, 'knowledge_documents');
-            } catch {
-              // Handle unencrypted data gracefully
-              this.logger.debug('Failed to decrypt document', { documentId: document.id });
-              return document;
-            }
-          })
-        );
-        return decryptedDocuments;
-      }
-
-      return result.rows;
+      return await Promise.all(
+        result.rows.map((row) => this.decryptRow(row, 'knowledge_documents'))
+      );
     } finally {
       client.release();
     }
@@ -635,46 +503,34 @@ export class KnowledgeDatabase {
         [documentId]
       );
 
-      // Decrypt sensitive fields in chunks
-      if (this.encryption.isEnabled()) {
-        const decryptedChunks = await Promise.all(
-          result.rows.map(async (chunk) => {
-            try {
-              return await this.decryptKnowledgeData(chunk, 'knowledge_chunks');
-            } catch {
-              // Handle unencrypted data gracefully
-              this.logger.debug('Failed to decrypt chunk', { chunkId: chunk.id });
-              return chunk;
-            }
-          })
-        );
-        return decryptedChunks;
-      }
-
-      return result.rows;
+      return await Promise.all(result.rows.map((row) => this.decryptRow(row, 'knowledge_chunks')));
     } finally {
       client.release();
     }
   }
 
-  async deleteDocument(documentId: string): Promise<boolean> {
-    // UUID
+  async deleteDocument(agentId: string, documentId: string): Promise<boolean> {
+    // UUIDs; only the owning agent can delete
     const client = await this.pool.connect();
     try {
-      const result = await client.query(`DELETE FROM knowledge_documents WHERE id = $1`, [
-        documentId,
-      ]);
+      const result = await client.query(
+        `DELETE FROM knowledge_documents WHERE id = $1 AND agent_id = $2`,
+        [documentId, agentId]
+      );
       return (result.rowCount || 0) > 0;
     } finally {
       client.release();
     }
   }
 
-  async deleteChunk(chunkId: string): Promise<boolean> {
-    // UUID
+  async deleteChunk(agentId: string, chunkId: string): Promise<boolean> {
+    // UUIDs; only the owning agent can delete
     const client = await this.pool.connect();
     try {
-      const result = await client.query(`DELETE FROM knowledge_chunks WHERE id = $1`, [chunkId]);
+      const result = await client.query(
+        `DELETE FROM knowledge_chunks WHERE id = $1 AND agent_id = $2`,
+        [chunkId, agentId]
+      );
       return (result.rowCount || 0) > 0;
     } finally {
       client.release();
@@ -708,7 +564,10 @@ export class KnowledgeDatabase {
         [documentId, Math.max(0, chunkIndex - expandBefore), chunkIndex + expandAfter]
       );
 
-      return result.rows.map((row) => row.content);
+      const rows = await Promise.all(
+        result.rows.map((row) => this.decryptRow(row, 'knowledge_chunks'))
+      );
+      return rows.map((row) => row.content);
     } finally {
       client.release();
     }

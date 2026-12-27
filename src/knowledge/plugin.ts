@@ -74,10 +74,10 @@ export const knowledgeSearchTool: ToolDefinition = {
       // Extract and validate parameters
       const query = params.query as string;
       const limit = (params.limit as number) || DEFAULT_KNOWLEDGE_CONFIG.searchLimit;
-      const threshold = (params.threshold as number) || DEFAULT_KNOWLEDGE_CONFIG.searchThreshold;
+      const threshold = (params.threshold as number) ?? DEFAULT_KNOWLEDGE_CONFIG.searchThreshold;
       const expandContext = (params.expand_context as boolean) || false;
-      const expandBefore = (params.expand_before as number) || 1;
-      const expandAfter = (params.expand_after as number) || 1;
+      const expandBefore = (params.expand_before as number) ?? 1;
+      const expandAfter = (params.expand_after as number) ?? 1;
 
       // Get agent instance from context
       const agent = context?.agent as AgentWithKnowledge;
