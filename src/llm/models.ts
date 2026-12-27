@@ -78,7 +78,17 @@ const OPENAI_MODELS: readonly ModelDefinition[] = [
 ];
 
 const CLAUDE_MODELS: readonly ModelDefinition[] = [
-  ...['claude-fable-5-1', 'claude-opus-5', 'claude-sonnet-5'].map(
+  ...[
+    'claude-fable-5-2',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'claude-haiku-5-5',
+    'claude-fable-5-1',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'claude-opus-5',
+    'claude-sonnet-5',
+  ].map(
     (id): ModelDefinition => ({
       id,
       provider: 'claude',
@@ -238,4 +248,16 @@ export function getVisionModelsByProvider(provider: ProviderType): string[] {
 
 export function getEmbeddingModelsByProvider(provider: ProviderType): string[] {
   return [...EMBEDDING_MODELS[provider]];
+}
+
+/** Whether a model accepts images in a chat message, so attachments are never dropped silently. */
+export function supportsImageInput(model: string): boolean {
+  const provider = getProviderForModel(model);
+  if (!provider) return false;
+  // Every Claude and Gemini chat model in the catalogue reads images.
+  if (provider === 'claude' || provider === 'gemini') {
+    return !EMBEDDING_MODELS[provider].includes(model);
+  }
+  if (VISION_MODELS[provider].includes(model)) return true;
+  return provider === 'ollama' && VISION_MODELS.ollama.includes(model.split(':')[0]);
 }

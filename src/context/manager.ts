@@ -313,7 +313,7 @@ export class ContextManager implements IContextManager {
             }
           } else {
             try {
-              await this.compressContext();
+              await this.runCompression();
             } catch (error) {
               this.logger.error(
                 'Forced compression failed',
@@ -350,8 +350,8 @@ export class ContextManager implements IContextManager {
           });
 
           try {
-            await this.compressContext();
-            this.logger.debug('Auto-compression completed successfully');
+            const result = await this.runCompression();
+            this.logger.debug('Auto-compression finished', { success: result.success });
           } catch (error) {
             this.logger.error(
               'Auto-compression failed',
@@ -410,9 +410,20 @@ export class ContextManager implements IContextManager {
   }
 
   /**
-   * Compress the context
+   * Compress the context. Waits its turn behind queued messages, and messages added meanwhile
+   * wait for it, so replacing the history never drops one of them.
    */
   async compressContext(): Promise<CompressionResult> {
+    const operation = this.pendingOperations.then(() => this.runCompression());
+    this.pendingOperations = operation.then(
+      () => undefined,
+      () => undefined
+    );
+    return operation;
+  }
+
+  /** Compress now; only for callers that already run inside the operation queue */
+  private async runCompression(): Promise<CompressionResult> {
     if (requiresNativeHistory(this.messages)) {
       return {
         success: false,

@@ -440,8 +440,8 @@ export class LLM {
     this.logger.debug('Generating LLM response', {
       model: options.model,
       messageCount: options.messages.length,
-      temperature: options.temperature || DEFAULT_LLM_CONFIG.defaultTemperature,
-      maxTokens: options.maxTokens || DEFAULT_LLM_CONFIG.defaultMaxTokens,
+      temperature: options.temperature ?? DEFAULT_LLM_CONFIG.defaultTemperature,
+      maxTokens: options.maxTokens ?? DEFAULT_LLM_CONFIG.defaultMaxTokens,
       stream: !!options.stream,
       hasSystemPrompt: !!options.systemPrompt,
       priority: RequestPriority[priority],
@@ -493,8 +493,8 @@ export class LLM {
     this.logger.debug('Generating streaming LLM response', {
       model: options.model,
       messageCount: options.messages.length,
-      temperature: options.temperature || DEFAULT_LLM_CONFIG.defaultTemperature,
-      maxTokens: options.maxTokens || DEFAULT_LLM_CONFIG.defaultMaxTokens,
+      temperature: options.temperature ?? DEFAULT_LLM_CONFIG.defaultTemperature,
+      maxTokens: options.maxTokens ?? DEFAULT_LLM_CONFIG.defaultMaxTokens,
       hasSystemPrompt: !!options.systemPrompt,
       priority: RequestPriority[priority],
       caller: caller ?? null,

@@ -13,6 +13,11 @@ import { SubAgentError } from '../errors';
 // Use centralized timeout configuration from defaults
 const DEFAULT_EXECUTION_TIMEOUT = DEFAULT_SUBAGENT_CONFIG.defaultTimeout;
 
+/** Sequential delegation builds on earlier results, so it also runs in order unless told otherwise */
+function getCoordination(options: AskOptions): 'parallel' | 'sequential' {
+  return options.coordination || (options.delegation === 'sequential' ? 'sequential' : 'parallel');
+}
+
 /**
  * Error thrown when sub-agent execution times out
  */
@@ -125,7 +130,7 @@ export class SubAgent implements IAgentModule {
 
     this.logger.info(`Executing task with ${subAgents.length} sub-agents`, {
       delegation: options.delegation || 'auto',
-      coordination: options.coordination || 'parallel',
+      coordination: getCoordination(options),
       contextIsolation,
       timeout: timeoutMs,
     });
@@ -162,7 +167,7 @@ export class SubAgent implements IAgentModule {
       }
 
       // Execute tasks with coordination, context isolation, and proportional timeout
-      const coordination = options.coordination || 'parallel';
+      const coordination = getCoordination(options);
       const { promise: executePromise } = withTimeoutAbortable(
         () =>
           this.coordinator.executeSubAgentTasks(
@@ -176,6 +181,10 @@ export class SubAgent implements IAgentModule {
         'sub-agent execution'
       );
       const result = await executePromise;
+
+      if (!result.results.some((r) => r.success)) {
+        throw new Error(`all sub-agents failed: ${result.errors.join('; ')}`);
+      }
 
       if (!result.success) {
         this.logger.warn('Sub-agent execution completed with errors', {
@@ -224,7 +233,7 @@ export class SubAgent implements IAgentModule {
     this.logger.debug('Starting detailed sub-agent execution', {
       subAgentCount: subAgents.length,
       delegation: options.delegation || 'auto',
-      coordination: options.coordination || 'parallel',
+      coordination: getCoordination(options),
       timeout: timeoutMs,
     });
 
@@ -254,7 +263,7 @@ export class SubAgent implements IAgentModule {
       }
 
       // Execute tasks with coordination and proportional timeout
-      const coordination = options.coordination || 'parallel';
+      const coordination = getCoordination(options);
       const { promise: executePromise } = withTimeoutAbortable(
         () => this.coordinator.executeSubAgentTasks(tasks, subAgents, coordination),
         executeTimeout,

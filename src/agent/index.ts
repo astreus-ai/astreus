@@ -215,7 +215,7 @@ export abstract class BaseAgent implements IAgent {
       throw new Error(`Failed to update agent ${this.data.name}: database returned null`);
     }
 
-    this.data = updatedData;
+    this.data = { ...updatedData, subAgents: updates.subAgents ?? this.data.subAgents };
 
     // Update logger debug mode if changed
     if (updates.debug !== undefined) {
@@ -946,7 +946,7 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     mainModel?: string
   ): Promise<string> {
     if (!this.modules.subAgent) throw new Error('SubAgent module not available');
-    return this.modules.subAgent.executeWithSubAgents(prompt, subAgents, options, mainModel);
+    return this.modules.subAgent.executeWithSubAgents(prompt, subAgents, options, mainModel, this);
   }
 
   async delegateTask(
@@ -1001,10 +1001,17 @@ export class Agent extends BaseAgent implements IAgentWithModules {
     const results: Array<{ task: { agent: IAgent; prompt: string }; result: string }> = [];
     for (const task of tasks) {
       if (task.agent && task.prompt) {
-        const result = await subAgentModule.executeWithSubAgents(task.prompt, [task.agent], {
-          coordination,
-        });
-        results.push({ task, result });
+        try {
+          const result = await subAgentModule.executeWithSubAgents(task.prompt, [task.agent], {
+            coordination,
+          });
+          results.push({ task, result });
+        } catch (error) {
+          // Like in parallel mode, a failed task does not cost the results of the others
+          this.logger.warn('Sequential task execution failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
     return results;
@@ -1164,12 +1171,10 @@ export class Agent extends BaseAgent implements IAgentWithModules {
 
       if (isolated) {
         // ISOLATED MODE: Only load graph-specific memories
-        allMemories = await this.listMemories({
-          graphId,
-          orderBy: 'createdAt',
-          order: 'asc',
-          limit,
-        });
+        // The latest ones, in the order they were said
+        allMemories = (
+          await this.listMemories({ graphId, orderBy: 'createdAt', order: 'desc', limit })
+        ).reverse();
 
         this.logger.debug(
           `Loaded ${allMemories.length} isolated graph-specific memories for graph ${graphId}`
@@ -1177,11 +1182,13 @@ export class Agent extends BaseAgent implements IAgentWithModules {
       } else {
         // HYBRID MODE: Load both general + graph-specific memories
         // 1. Load agent's general memories (not tied to any graph)
-        const generalMemories = await this.modules.memory.listMemories({
-          orderBy: 'createdAt',
-          order: 'asc',
-          limit: Math.floor(limit / 2), // Use half of limit for general memories
-        });
+        const generalMemories = (
+          await this.modules.memory.listMemories({
+            orderBy: 'createdAt',
+            order: 'desc',
+            limit: Math.floor(limit / 2), // Use half of limit for general memories
+          })
+        ).reverse();
 
         // Filter only memories without graphId (general agent memories)
         const generalConversations = generalMemories.filter(
@@ -1191,12 +1198,14 @@ export class Agent extends BaseAgent implements IAgentWithModules {
         );
 
         // 2. Load graph-specific memories
-        const graphMemories = await this.listMemories({
-          graphId,
-          orderBy: 'createdAt',
-          order: 'asc',
-          limit: Math.floor(limit / 2), // Use half of limit for graph memories
-        });
+        const graphMemories = (
+          await this.listMemories({
+            graphId,
+            orderBy: 'createdAt',
+            order: 'desc',
+            limit: Math.floor(limit / 2), // Use half of limit for graph memories
+          })
+        ).reverse();
 
         // Combine, deduplicate by memory ID, and sort by timestamp
         const seenIds = new Set<string>();
@@ -1284,8 +1293,8 @@ export class Agent extends BaseAgent implements IAgentWithModules {
       name: this.data.name,
       model: model,
       provider: provider || 'unknown',
-      temperature: this.data.temperature || 0.7,
-      maxTokens: this.data.maxTokens || 2000,
+      temperature: this.data.temperature ?? 0.7,
+      maxTokens: this.data.maxTokens ?? 2000,
       hasSystemPrompt: !!this.data.systemPrompt,
       memory: !!this.data.memory,
       knowledge: !!this.data.knowledge,
@@ -1513,7 +1522,8 @@ export class Agent extends BaseAgent implements IAgentWithModules {
       agentData = await db.createAgent(fullConfig);
     }
 
-    const agent = new Agent(agentData);
+    // Sub-agents are live objects; the database only holds the agent's own settings
+    const agent = new Agent({ ...agentData, subAgents: config.subAgents });
 
     // Initialize all modules
     await agent.initializeModules();

@@ -563,13 +563,11 @@ export class SubAgentCoordinator {
     task: SubAgentTask,
     previousResults: SubAgentResult[]
   ): SubAgentTask {
-    if (!task.dependencies || task.dependencies.length === 0) {
-      return task;
-    }
-
-    // Get results from dependency agents
+    // Get results from dependency agents; without explicit dependencies, from every earlier task
     const deps = task.dependencies ?? [];
-    const dependencyResults = previousResults.filter((r) => deps.includes(r.agentId) && r.success);
+    const dependencyResults = previousResults.filter(
+      (r) => r.success && (deps.length === 0 || deps.includes(r.agentId))
+    );
 
     if (dependencyResults.length === 0) {
       return task;
@@ -605,7 +603,11 @@ export class SubAgentCoordinator {
       return 'All sub-agent tasks failed';
     }
 
-    const resultSections = successfulResults.map((r) => `## ${r.agentName} Results\n\n${r.result}`);
+    const resultSections = results.map((r) =>
+      r.success
+        ? `## ${r.agentName} Results\n\n${r.result}`
+        : `## ${r.agentName} Failed\n\n${r.error}`
+    );
 
     return resultSections.join('\n\n---\n\n');
   }

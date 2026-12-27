@@ -7,9 +7,13 @@ import {
   VisionAnalysisOptions,
   VisionAnalysisResult,
   EmbeddingResult,
+  isImageContentPart,
   isStringContent,
+  isTextContentPart,
+  parseImageDataUrl,
 } from '../types';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import type { Content, Part } from '@google/generative-ai';
 import {
   getModelsByProvider,
   getVisionModelsByProvider,
@@ -226,7 +230,7 @@ export class GeminiProvider implements LLMProvider {
 
   private prepareMessages(options: LLMRequestOptions): {
     systemInstruction?: string;
-    contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+    contents: Content[];
   } {
     let systemInstruction = options.systemPrompt;
     const messages = options.messages.filter((m) => m.role !== 'system');
@@ -242,13 +246,17 @@ export class GeminiProvider implements LLMProvider {
     // Convert messages to Gemini format
     const contents = messages.map((msg) => ({
       role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [
-        {
-          text: isStringContent(msg.content)
-            ? msg.content
-            : 'Multi-modal content not fully supported by Gemini provider',
-        },
-      ],
+      parts: isStringContent(msg.content)
+        ? [{ text: msg.content }]
+        : msg.content.map((part): Part => {
+            if (isTextContentPart(part)) return { text: part.text };
+            const image = isImageContentPart(part)
+              ? parseImageDataUrl(part.image_url.url)
+              : undefined;
+            // Gemini does not download web images; they have to be sent as data
+            if (!image) throw new Error('Gemini messages accept text and base64 image data only');
+            return { inlineData: image };
+          }),
     }));
 
     return { systemInstruction, contents };
@@ -368,8 +376,8 @@ export class GeminiProvider implements LLMProvider {
       const genModel = this.visionClient.getGenerativeModel({
         model,
         generationConfig: {
-          maxOutputTokens: options.maxTokens || 1000,
-          temperature: options.temperature || 0.1,
+          maxOutputTokens: options.maxTokens ?? 1000,
+          temperature: options.temperature ?? 0.1,
         },
       });
 
@@ -536,8 +544,8 @@ export class GeminiProvider implements LLMProvider {
       const genModel = client.getGenerativeModel({
         model,
         generationConfig: {
-          maxOutputTokens: options.maxTokens || 1000,
-          temperature: options.temperature || 0.1,
+          maxOutputTokens: options.maxTokens ?? 1000,
+          temperature: options.temperature ?? 0.1,
         },
       });
 

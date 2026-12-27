@@ -23,10 +23,10 @@ export class SummarizationStrategy implements CompressionStrategy {
       return [...messages];
     }
 
-    const messagesToPreserve = messages.slice(-preserveCount);
+    const messagesToPreserve = messages.slice(messages.length - preserveCount);
 
     // Filter out old summaries from messages to compress (we'll combine them into new summary)
-    const messagesToCompress = messages.slice(0, -preserveCount);
+    const messagesToCompress = messages.slice(0, messages.length - preserveCount);
     const oldSummaries = messagesToCompress.filter((msg) => msg.metadata?.type === 'summary');
     const regularMessages = messagesToCompress.filter((msg) => msg.metadata?.type !== 'summary');
 
@@ -55,51 +55,40 @@ ${conversationText}
 
 Create a comprehensive summary that maintains essential context, key decisions, and important facts.`;
 
-    try {
-      const llm = getLLM(getLogger());
-      if (!llm) {
-        this.logger.warn('LLM not available for compression');
-        return [...messagesToCompress, ...messagesToPreserve]; // Fallback: preserve all messages
-      }
+    const llm = getLLM(getLogger());
+    const response = await llm.generateResponse({
+      model: options.model ?? DEFAULT_CONTEXT_OPTIONS.model ?? 'gpt-4o-mini',
+      messages: [{ role: 'user' as const, content: summaryPrompt }],
+      temperature: 0.3,
+      maxTokens: 500,
+    });
 
-      const response = await llm.generateResponse({
-        model: options.model ?? DEFAULT_CONTEXT_OPTIONS.model ?? 'gpt-4o-mini',
-        messages: [{ role: 'user' as const, content: summaryPrompt }],
-        temperature: 0.3,
-        maxTokens: 500,
-      });
-
-      // Validate response content
-      const responseContent = response?.content ?? '';
-
-      const totalOriginalCount = messagesToCompress.reduce((count, msg) => {
-        const msgCount = msg.metadata?.originalMessageCount;
-        return count + (typeof msgCount === 'number' ? msgCount : 1);
-      }, 0);
-
-      const summaryMessage: ContextMessage = {
-        role: 'system',
-        content: `[Context Compressed] Previous ${totalOriginalCount} messages summarized:\n${responseContent}`,
-        metadata: {
-          type: 'summary',
-          originalMessageCount: totalOriginalCount,
-          compressionTimestamp: new Date(),
-          compressed: true,
-        },
-        timestamp: new Date(),
-        tokens: Math.floor(responseContent.length / 4), // Estimate tokens
-      };
-
-      // Return only ONE summary plus preserved messages
-      return [summaryMessage, ...messagesToPreserve];
-    } catch (error) {
-      // Fallback: if summarization fails, preserve ALL messages to prevent data loss
-      this.logger.error(
-        'Compression failed, preserving all messages',
-        error instanceof Error ? error : undefined
-      );
-      return [...messagesToCompress, ...messagesToPreserve]; // Don't lose any messages
+    // An empty summary would erase the history it stands for
+    const responseContent = response?.content?.trim() ?? '';
+    if (!responseContent) {
+      throw new Error('The model returned an empty summary');
     }
+
+    const totalOriginalCount = messagesToCompress.reduce((count, msg) => {
+      const msgCount = msg.metadata?.originalMessageCount;
+      return count + (typeof msgCount === 'number' ? msgCount : 1);
+    }, 0);
+
+    const summaryMessage: ContextMessage = {
+      role: 'system',
+      content: `[Context Compressed] Previous ${totalOriginalCount} messages summarized:\n${responseContent}`,
+      metadata: {
+        type: 'summary',
+        originalMessageCount: totalOriginalCount,
+        compressionTimestamp: new Date(),
+        compressed: true,
+      },
+      timestamp: new Date(),
+      tokens: Math.floor(responseContent.length / 4), // Estimate tokens
+    };
+
+    // Return only ONE summary plus preserved messages
+    return [summaryMessage, ...messagesToPreserve];
   }
 
   estimateCompression(): number {
@@ -127,8 +116,8 @@ export class SelectiveStrategy implements CompressionStrategy {
       return [...messages];
     }
 
-    const messagesToPreserve = messages.slice(-preserveCount);
-    const messagesToAnalyze = messages.slice(0, -preserveCount);
+    const messagesToPreserve = messages.slice(messages.length - preserveCount);
+    const messagesToAnalyze = messages.slice(0, messages.length - preserveCount);
 
     if (messagesToAnalyze.length === 0) {
       return [...messages];
@@ -161,18 +150,13 @@ export class SelectiveStrategy implements CompressionStrategy {
       return [];
     }
 
-    try {
-      const llm = getLLM(getLogger());
-      if (!llm) {
-        this.logger.warn('LLM not available for selective compression');
-        return []; // Fallback: let compress() use only messagesToPreserve
-      }
+    const llm = getLLM(getLogger());
 
-      const conversationText = messages
-        .map((msg, idx) => `[${idx}] ${msg.role?.toUpperCase() ?? 'UNKNOWN'}: ${msg.content ?? ''}`)
-        .join('\n\n');
+    const conversationText = messages
+      .map((msg, idx) => `[${idx}] ${msg.role?.toUpperCase() ?? 'UNKNOWN'}: ${msg.content ?? ''}`)
+      .join('\n\n');
 
-      const selectionPrompt = `Analyze the following conversation and identify the most important messages that must be preserved for context:
+    const selectionPrompt = `Analyze the following conversation and identify the most important messages that must be preserved for context:
 
 ${conversationText}
 
@@ -184,41 +168,31 @@ Return the indices of important messages as a comma-separated list. Consider:
 
 Important message indices:`;
 
-      const response = await llm.generateResponse({
-        model: options.model ?? DEFAULT_CONTEXT_OPTIONS.model ?? 'gpt-4o-mini',
-        messages: [{ role: 'user' as const, content: selectionPrompt }],
-        temperature: 0.1,
-        maxTokens: 100,
-      });
+    const response = await llm.generateResponse({
+      model: options.model ?? DEFAULT_CONTEXT_OPTIONS.model ?? 'gpt-4o-mini',
+      messages: [{ role: 'user' as const, content: selectionPrompt }],
+      temperature: 0.1,
+      maxTokens: 100,
+    });
 
-      // Safely parse response content
-      const responseContent = response?.content ?? '';
-      const indices = responseContent
-        .split(',')
-        .map((s) => parseInt(s.trim()))
-        .filter((n) => !isNaN(n) && n >= 0 && n < messages.length);
+    const responseContent = response?.content?.trim() ?? '';
+    if (!responseContent) {
+      throw new Error('The model returned an empty message selection');
+    }
+    const indices = responseContent
+      .split(',')
+      .map((s) => parseInt(s.trim()))
+      .filter((n) => !isNaN(n) && n >= 0 && n < messages.length);
 
-      const selected = indices.map((i) => messages[i]).filter(Boolean);
+    const selected = indices.map((i) => messages[i]).filter(Boolean);
 
-      if (selected.length === 0) {
-        // Fallback: return empty to let compress() use only messagesToPreserve
-        // This matches SummarizationStrategy's fallback behavior
-        this.logger.debug('No important messages selected, using fallback');
-        return [];
-      }
-
-      return selected;
-    } catch (error) {
-      // Fallback: if LLM call fails, return empty to let compress() use only messagesToPreserve
-      // This matches SummarizationStrategy's fallback behavior for consistency
-      this.logger.warn(
-        'Selective compression failed, falling back to preserving recent messages only',
-        {
-          error: error instanceof Error ? error.message : String(error),
-        }
-      );
+    if (selected.length === 0) {
+      // The model answered but named no message: compress() keeps a share of the older ones
+      this.logger.debug('No important messages selected, using fallback');
       return [];
     }
+
+    return selected;
   }
 
   estimateCompression(): number {
@@ -255,46 +229,37 @@ export class HybridStrategy implements CompressionStrategy {
       return [...messages];
     }
 
-    const messagesToPreserve = messages.slice(-preserveCount);
-    const messagesToCompress = messages.slice(0, -preserveCount);
+    const messagesToPreserve = messages.slice(messages.length - preserveCount);
+    const messagesToCompress = messages.slice(0, messages.length - preserveCount);
 
     if (messagesToCompress.length === 0) {
       return [...messages];
     }
 
-    try {
-      // For very long conversations or if we already have summaries, use summarization
-      const hasSummaries = messagesToCompress.some((msg) => msg.metadata?.type === 'summary');
-      if (messagesToCompress.length > 20 || hasSummaries) {
-        return this.summarizationStrategy.compress(messages, options);
-      }
-
-      // For medium conversations, use selective preservation with mini-summaries
-      const sliceIndex = Math.floor(messagesToCompress.length * 0.6);
-      const importantMessages = await this.selectiveStrategy.compress(
-        messagesToCompress.slice(0, sliceIndex),
-        options
-      );
-
-      const recentToSummarize = messagesToCompress.slice(sliceIndex);
-
-      if (recentToSummarize.length > 0) {
-        const summarized = await this.summarizationStrategy.compress(recentToSummarize, {
-          ...options,
-          preserveLastN: 0,
-        });
-        return [...importantMessages, ...summarized, ...messagesToPreserve];
-      }
-
-      return [...importantMessages, ...messagesToPreserve];
-    } catch (error) {
-      // Fallback: if hybrid compression fails, preserve ALL messages to prevent data loss
-      this.logger.error(
-        'Hybrid compression failed, preserving all messages',
-        error instanceof Error ? error : undefined
-      );
-      return [...messagesToCompress, ...messagesToPreserve]; // Don't lose any messages
+    // For very long conversations or if we already have summaries, use summarization
+    const hasSummaries = messagesToCompress.some((msg) => msg.metadata?.type === 'summary');
+    if (messagesToCompress.length > 20 || hasSummaries) {
+      return this.summarizationStrategy.compress(messages, options);
     }
+
+    // For medium conversations, use selective preservation with mini-summaries
+    const sliceIndex = Math.floor(messagesToCompress.length * 0.6);
+    const importantMessages = await this.selectiveStrategy.compress(
+      messagesToCompress.slice(0, sliceIndex),
+      { ...options, preserveLastN: 0 }
+    );
+
+    const recentToSummarize = messagesToCompress.slice(sliceIndex);
+
+    if (recentToSummarize.length > 0) {
+      const summarized = await this.summarizationStrategy.compress(recentToSummarize, {
+        ...options,
+        preserveLastN: 0,
+      });
+      return [...importantMessages, ...summarized, ...messagesToPreserve];
+    }
+
+    return [...importantMessages, ...messagesToPreserve];
   }
 
   estimateCompression(): number {

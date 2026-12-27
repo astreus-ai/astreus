@@ -257,7 +257,13 @@ const directModels = [
   'gpt-5.4-nano',
 ];
 const claudeModels = [
+  'claude-fable-5-2',
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
+  'claude-haiku-5-5',
   'claude-fable-5-1',
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
   'claude-opus-5',
   'claude-sonnet-5',
   'claude-haiku-4-5-20251001',
@@ -777,7 +783,7 @@ test('current Claude models use stable Messages and model-specific parameters', 
         assert.deepEqual(request.body.tool_choice, { type: 'auto' });
         assert.equal(request.body.max_tokens, 6000);
         assert.equal('thinking' in request.body, false);
-        if (model.startsWith('claude-haiku')) assert.equal(request.body.temperature, 0);
+        if (model.startsWith('claude-haiku-4-5')) assert.equal(request.body.temperature, 0);
         else assertNoUnsupportedParams(request.body);
       }
     }

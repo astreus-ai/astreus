@@ -7,7 +7,10 @@ import {
   VisionAnalysisOptions,
   VisionAnalysisResult,
   EmbeddingResult,
+  isImageContentPart,
   isStringContent,
+  isTextContentPart,
+  parseImageDataUrl,
 } from '../types';
 import { getLogger } from '../../logger';
 import {
@@ -113,8 +116,8 @@ export class OllamaProvider implements LLMProvider {
           prompt: opts.prompt,
           images: [opts.cleanBase64],
           options: {
-            num_predict: opts.maxTokens || 1000,
-            temperature: opts.temperature || 0.1,
+            num_predict: opts.maxTokens ?? 1000,
+            temperature: opts.temperature ?? 0.1,
           },
           stream: false,
         });
@@ -314,11 +317,22 @@ export class OllamaProvider implements LLMProvider {
         } as Message;
       }
 
+      if (isStringContent(msg.content)) {
+        return { role: msg.role, content: msg.content } as Message;
+      }
+
+      const images = msg.content.filter(isImageContentPart).map((part) => {
+        const image = parseImageDataUrl(part.image_url.url);
+        if (!image) throw new Error('Ollama messages accept base64 image data only');
+        return image.data;
+      });
       return {
         role: msg.role,
-        content: isStringContent(msg.content)
-          ? msg.content
-          : 'Multi-modal content not fully supported by Ollama provider',
+        content: msg.content
+          .filter(isTextContentPart)
+          .map((part) => part.text)
+          .join('\n'),
+        ...(images.length > 0 && { images }),
       } as Message;
     });
   }

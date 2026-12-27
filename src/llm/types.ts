@@ -192,6 +192,12 @@ export function isMultiModalContent(
   return Array.isArray(content);
 }
 
+/** Split a base64 image data URL; undefined for any other URL. */
+export function parseImageDataUrl(url: string): { mimeType: string; data: string } | undefined {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/is.exec(url);
+  return match ? { mimeType: match[1].toLowerCase(), data: match[2] } : undefined;
+}
+
 export function isTextContentPart(
   part: LLMMessageContentPart
 ): part is LLMMessageContentPart & { type: 'text'; text: string } {
