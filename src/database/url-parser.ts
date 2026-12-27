@@ -28,7 +28,7 @@ export function parseDatabaseUrl(url: string): DatabaseConfig {
       client = 'mysql2';
       break;
     case 'sqlite': {
-      client = 'sqlite3';
+      client = 'better-sqlite3';
       // SQLite path validation - prevent path traversal attacks
       const dbPath = parsed.pathname;
 

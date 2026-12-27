@@ -61,6 +61,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "0.125.0",
     "@google/generative-ai": "0.7.1",
+    "better-sqlite3": "13.2.0",
     "dotenv": "16.6.1",
     "knex": "3.1.0",
     "ollama": "0.5.18",
@@ -69,15 +70,13 @@
     "pg": "8.16.3",
     "pgvector": "0.1.8",
     "pino": "9.14.0",
-    "pino-pretty": "13.1.2",
-    "sqlite3": "5.1.7"
+    "pino-pretty": "13.1.2"
   },
   "devDependencies": {
     "@types/node": "20.19.25",
     "@types/pg": "8.15.6",
-    "@types/sqlite3": "3.1.11",
-    "@typescript-eslint/eslint-plugin": "8.31.1",
-    "@typescript-eslint/parser": "8.31.1",
+    "@typescript-eslint/eslint-plugin": "8.77.0",
+    "@typescript-eslint/parser": "8.77.0",
     "eslint": "9.28.0",
     "eslint-config-prettier": "10.1.8",
     "eslint-plugin-prettier": "5.5.4",
@@ -86,7 +85,7 @@
     "tsup": "8.5.1",
     "tsx": "4.23.13",
     "typescript": "5.8.3",
-    "typescript-eslint": "8.31.1"
+    "typescript-eslint": "8.77.0"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -98,8 +97,5 @@
   },
   "publishConfig": {
     "access": "public"
-  },
-  "overrides": {
-    "tar": "^7.5.7"
   }
 }

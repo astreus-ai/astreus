@@ -178,7 +178,7 @@ export function createKnexConfig(config: DatabaseConfig): Knex.Config {
         ? config.connectionString.slice('sqlite://'.length)
         : config.filename || ':memory:';
       return {
-        client: 'sqlite3',
+        client: 'better-sqlite3',
         connection: { filename },
         useNullAsDefault: true,
         pool: {
@@ -187,9 +187,12 @@ export function createKnexConfig(config: DatabaseConfig): Knex.Config {
           // SQLite ignores foreign keys unless every connection asks for them, and then the
           // memories, tasks and contexts of a deleted agent would stay behind
           afterCreate: (
-            connection: { run(sql: string, done: (error: Error | null) => void): void },
+            connection: { pragma(source: string): unknown },
             done: (error: Error | null, connection: unknown) => void
-          ) => connection.run('PRAGMA foreign_keys = ON', (error) => done(error, connection)),
+          ) => {
+            connection.pragma('foreign_keys = ON');
+            done(null, connection);
+          },
         },
         migrations: { directory: './migrations' },
       };
