@@ -1,6 +1,6 @@
 {
   "name": "@astreus-ai/astreus",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Build AI agents in TypeScript that delegate to sub-agents, remember across sessions, run graph workflows and call MCP tools. Open source, npm install and go.",
   "author": "Berke (pzzaworks)",
   "license": "MIT",
@@ -93,7 +93,7 @@
   "homepage": "https://astreus.pzza.works",
   "repository": {
     "type": "git",
-    "url": "https://github.com/astreus-ai/astreus"
+    "url": "git+https://github.com/astreus-ai/astreus.git"
   },
   "publishConfig": {
     "access": "public"
