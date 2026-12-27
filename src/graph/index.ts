@@ -23,9 +23,11 @@ import {
   GraphStateChangeCallback,
 } from './types';
 import { Memory as MemoryType } from '../memory/types';
+import type { Task as TaskType } from '../task/types';
 import { Knex } from 'knex';
 import type { LLMMessage } from '../llm/types';
 import { requiresNativeHistory } from '../llm/utils';
+import { parseScheduleString } from '../scheduler';
 
 interface TaskExecutionResult {
   type: 'task';
@@ -51,6 +53,10 @@ interface AgentExecutionResult {
 }
 
 type NodeExecutionResult = TaskExecutionResult | AgentExecutionResult;
+
+const DEFAULT_GRAPH_TIMEOUT = 300000; // 5 minutes
+const MAX_RETRY_DELAY = 30000;
+const MAX_TIMER_DELAY = 2 ** 31 - 1; // Longer setTimeout delays fire immediately
 
 export class Graph implements IAgentModule {
   readonly name = 'graph';
@@ -79,6 +85,11 @@ export class Graph implements IAgentModule {
   // Track active timeouts for cleanup
   private activeNodeTimeouts: Map<string, NodeJS.Timeout> = new Map();
   private overallTimeoutId: NodeJS.Timeout | null = null;
+
+  // Agents nodes can run on, by id: instances passed in by the caller, and agents this graph
+  // loaded from the database itself (and therefore has to destroy)
+  private nodeAgents: Map<string, IAgent> = new Map();
+  private loadedAgents: Map<string, Promise<Agent>> = new Map();
 
   constructor(config: GraphConfig, agent?: IAgent) {
     // Note: knex will be initialized in initialize() method
@@ -246,8 +257,7 @@ export class Graph implements IAgentModule {
     const nodeId = this.generateNodeId();
 
     // Handle dependsOn (node names) vs dependencies (node IDs)
-    let dependencies: string[] = options.dependencies ?? [];
-    const explicitDependencies: string[] = [];
+    const dependencies: string[] = [...new Set(options.dependencies ?? [])];
 
     // Validate dependencies exist before adding
     for (const depId of dependencies) {
@@ -257,41 +267,37 @@ export class Graph implements IAgentModule {
       }
     }
 
-    if (options.dependsOn && options.dependsOn.length > 0) {
-      // Convert node names to node IDs
-      const dependencyIds = options.dependsOn
-        .map((nodeName) => {
-          const depNode = this.graph.nodes.find(
-            (n) => n.metadata?.name === nodeName || n.name === nodeName
-          );
-          if (!depNode) {
-            this.log('warn', `Dependency node not found: ${nodeName}`, nodeId);
-            return null;
-          }
-          return depNode.id;
-        })
-        .filter((id): id is string => id !== null);
-
-      dependencies = [...dependencies, ...dependencyIds];
-      explicitDependencies.push(...dependencyIds);
-    }
-
-    // Auto-link: Link to previous node if autoLink is enabled
-    if (this.graph.config.autoLink && this.lastNodeId && !explicitDependencies.length) {
-      if (!dependencies.includes(this.lastNodeId)) {
-        dependencies.push(this.lastNodeId);
-        explicitDependencies.push(this.lastNodeId);
-        this.log('debug', `Auto-linked node to previous: ${this.lastNodeId}`, nodeId);
+    // Convert node names to node IDs. A name that matches nothing would silently drop the
+    // dependency and run the node too early, so it is an error like an unknown ID.
+    for (const nodeName of options.dependsOn ?? []) {
+      const depNode = this.graph.nodes.find(
+        (n) => n.metadata?.name === nodeName || n.name === nodeName
+      );
+      if (!depNode) {
+        throw new Error(`Dependency node not found: ${nodeName}`);
       }
+      if (!dependencies.includes(depNode.id)) dependencies.push(depNode.id);
     }
 
-    // Check if schedule is provided (no validation needed - just store the string)
+    // Auto-link: Link to previous node if autoLink is enabled and no dependency was given
+    if (this.graph.config.autoLink && this.lastNodeId && dependencies.length === 0) {
+      dependencies.push(this.lastNodeId);
+      this.log('debug', `Auto-linked node to previous: ${this.lastNodeId}`, nodeId);
+    }
+
     if (options.schedule) {
+      const parsed = parseScheduleString(options.schedule);
+      if (!parsed.isValid) {
+        throw new Error(`Invalid schedule "${options.schedule}": ${parsed.error}`);
+      }
       this.log('debug', `Schedule provided: ${options.schedule}`, nodeId);
     }
 
     // Validate agentId - task nodes require an agent
-    const agentId = options.agentId || this.agent?.id;
+    if (options.agent && options.agentId && options.agent.id !== options.agentId) {
+      throw new Error('agent and agentId of a task node must name the same agent');
+    }
+    const agentId = options.agent?.id || options.agentId || this.agent?.id;
     if (!agentId) {
       throw new Error(
         'Agent ID required for task node - either provide agentId in options or attach an agent to the graph'
@@ -327,11 +333,12 @@ export class Graph implements IAgentModule {
       throw new Error(`Maximum number of nodes (${Graph.MAX_NODES}) exceeded`);
     }
 
+    if (options.agent) this.nodeAgents.set(agentId, options.agent);
     this.graph.nodes.push(node);
     this.graph.updatedAt = new Date();
 
-    // Auto-create edges for explicit dependencies (dependsOn or autoLink)
-    for (const depId of explicitDependencies) {
+    // Every dependency has an edge, however it was given
+    for (const depId of dependencies) {
       this.addEdge(depId, nodeId);
     }
 
@@ -504,6 +511,27 @@ export class Graph implements IAgentModule {
     // Clear previous execution state
     this.clearExecutionState();
 
+    const runStartedAt = Date.now();
+    const respectSchedules = options?.respectSchedules ?? true;
+    // When each scheduled node may start. 'after:' delays count from the start of this run,
+    // and a recurring schedule means its next occurrence: one run() executes a node once.
+    const dueTimes = new Map<string, number>();
+    if (respectSchedules) {
+      for (const node of this.graph.nodes) {
+        if (!node.schedule || node.status === 'completed') continue;
+        const { schedule, isValid, error } = parseScheduleString(node.schedule, options?.timezone);
+        if (!isValid) {
+          throw new Error(`Invalid schedule "${node.schedule}" on node ${node.name}: ${error}`);
+        }
+        dueTimes.set(
+          node.id,
+          schedule.delayMs !== undefined
+            ? runStartedAt + schedule.delayMs
+            : schedule.executeAt.getTime()
+        );
+      }
+    }
+
     // Set status to running before save
     this.graph.status = 'running';
     this.graph.startedAt = new Date();
@@ -541,28 +569,53 @@ export class Graph implements IAgentModule {
     const subAgentNodeTimeout = this.graph.config.subAgentNodeTimeout || 300000; // 5 minutes for sub-agent nodes
 
     const schedulingOptions = {
-      respectSchedules: true,
-      waitForScheduled: true,
-      schedulingCheckInterval: 1000,
-      timeout: options?.timeout || 300000, // 5 minutes default
+      respectSchedules,
+      waitForScheduled: options?.waitForScheduled ?? true,
+      schedulingCheckInterval: options?.schedulingCheckInterval ?? 1000,
       nodeTimeout: options?.nodeTimeout || defaultNodeTimeout,
       subAgentNodeTimeout: subAgentNodeTimeout,
-      ...options,
     };
+
+    // An explicit limit covers the whole run. The default one starts after the last scheduled
+    // node is due, otherwise a node scheduled for tomorrow could never run.
+    const lastDue = schedulingOptions.waitForScheduled ? Math.max(0, ...dueTimes.values()) : 0;
+    const graphTimeoutMs =
+      options?.timeout ||
+      this.graph.config.timeout ||
+      DEFAULT_GRAPH_TIMEOUT + Math.max(0, lastDue - runStartedAt);
+    const maxAttempts = 1 + Math.max(0, Math.floor(this.graph.config.retryAttempts ?? 0));
 
     // Overall graph timeout. It resolves (never rejects) so the execution loop can stop
     // waiting, settle what is still running and return through the normal cleanup path.
     let graphTimedOut = false;
     // Set when the loop itself fails (for example a stalled graph); the graph then fails.
     let graphError: string | undefined;
-    const graphTimeoutMessage = `Graph execution timed out after ${schedulingOptions.timeout}ms`;
+    const graphTimeoutMessage = `Graph execution timed out after ${graphTimeoutMs}ms`;
     const graphTimeout = new Promise<void>((resolve) => {
-      this.overallTimeoutId = setTimeout(() => {
-        graphTimedOut = true;
-        this.log('error', graphTimeoutMessage);
-        resolve();
-      }, schedulingOptions.timeout);
+      const arm = (remaining: number): void => {
+        const delay = Math.min(remaining, MAX_TIMER_DELAY);
+        this.overallTimeoutId = setTimeout(() => {
+          if (remaining > delay) {
+            arm(remaining - delay);
+            return;
+          }
+          graphTimedOut = true;
+          this.log('error', graphTimeoutMessage);
+          resolve();
+        }, delay);
+      };
+      arm(graphTimeoutMs);
     });
+
+    /** Wait for the given time or the graph timeout, whichever comes first. */
+    const pause = async (ms: number): Promise<void> => {
+      let timer: NodeJS.Timeout | undefined;
+      const elapsed = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.min(ms, MAX_TIMER_DELAY));
+      });
+      await Promise.race([elapsed, graphTimeout]);
+      clearTimeout(timer);
+    };
 
     // Clear any existing node timeouts from previous runs
     this.activeNodeTimeouts.clear();
@@ -612,7 +665,7 @@ export class Graph implements IAgentModule {
       const sortedNodes = this.topologicalSort();
       this.log(
         'debug',
-        `Execution plan: ${sortedNodes.length} nodes, max concurrency: ${this.graph.config.maxConcurrency || 1}, scheduling enabled: ${schedulingOptions.respectSchedules}`
+        `Execution plan: ${sortedNodes.length} nodes, max concurrency: ${this.graph.config.maxConcurrency ?? 1}, scheduling enabled: ${schedulingOptions.respectSchedules}`
       );
 
       const maxConcurrency = this.graph.config.maxConcurrency ?? 1;
@@ -629,7 +682,9 @@ export class Graph implements IAgentModule {
       const lastNode = pending[pending.length - 1];
       const shouldStreamLastNode = options?.stream && lastNode?.type === 'task';
 
-      const runNode = async (node: GraphNode): Promise<void> => {
+      const runAttempt = async (
+        node: GraphNode
+      ): Promise<{ error?: Error; canRetry?: boolean }> => {
         // Determine timeout based on whether node uses sub-agents
         // SubAgent nodes need longer timeout to accommodate delegation + execution phases
         const usesSubAgents = this.shouldUseSubAgents(node);
@@ -668,7 +723,7 @@ export class Graph implements IAgentModule {
 
         try {
           const result = await Promise.race([execution, nodeTimeout]);
-          if (abandoned) return;
+          if (abandoned) return {};
 
           results[node.id] = result;
           node.status = 'completed';
@@ -685,6 +740,7 @@ export class Graph implements IAgentModule {
               model: result.model,
             };
           }
+          this.checkContextSize(node);
 
           completedNodes++;
           this.log(
@@ -704,16 +760,54 @@ export class Graph implements IAgentModule {
             usage: node.usage,
             timestamp: new Date(),
           });
+          return {};
         } catch (error) {
-          if (abandoned) return;
-          await failNode(node, error instanceof Error ? error.message : String(error));
+          return {
+            error: error instanceof Error ? error : new Error(String(error)),
+            // A timed out call may still finish and hold the agent, and a node that could not
+            // be set up will fail the same way again.
+            canRetry:
+              !timedOut && !(error instanceof GraphNodeError && error.step === 'initialization'),
+          };
         } finally {
           const timeoutId = this.activeNodeTimeouts.get(node.id);
           if (timeoutId) {
             clearTimeout(timeoutId);
             this.activeNodeTimeouts.delete(node.id);
           }
-          running.delete(node.id);
+        }
+      };
+
+      const runNode = async (node: GraphNode): Promise<void> => {
+        // Stays false when the graph times out during a retry delay: the node then still counts
+        // as unfinished and is settled after the loop.
+        let settled = false;
+        try {
+          for (let attempt = 1; ; attempt++) {
+            const { error, canRetry } = await runAttempt(node);
+            if (abandoned) return;
+            if (!error) {
+              // Earlier attempts may have been billed without reporting usage.
+              if (attempt > 1 && node.usage) node.usage.cost = undefined;
+              settled = true;
+              return;
+            }
+            if (!canRetry || attempt >= maxAttempts) {
+              await failNode(node, error.message);
+              settled = true;
+              return;
+            }
+            const delay = Math.min(500 * 2 ** (attempt - 1), MAX_RETRY_DELAY);
+            this.log(
+              'warn',
+              `Node ${node.name} failed (attempt ${attempt} of ${maxAttempts}), retrying in ${delay}ms: ${error.message}`,
+              node.id
+            );
+            await pause(delay);
+            if (abandoned || graphTimedOut) return;
+          }
+        } finally {
+          if (settled) running.delete(node.id);
         }
       };
 
@@ -735,7 +829,26 @@ export class Graph implements IAgentModule {
             continue;
           }
 
-          if (running.size < maxConcurrency && this.areDependenciesCompleted(node)) {
+          const isDue = (dueTimes.get(node.id) ?? 0) <= Date.now();
+          if (!isDue && !schedulingOptions.waitForScheduled) {
+            skipNode(node, `because its scheduled time (${node.schedule}) has not come`);
+            pending = pending.filter((n) => n !== node);
+            progressed = true;
+            continue;
+          }
+
+          // Nodes that share an agent share its conversation and take turns. Starting one
+          // early would only spend its timeout, and a free slot, on waiting for the other.
+          const agentBusy =
+            node.type === 'task' &&
+            [...running.keys()].some((id) => this.getNode(id)?.agentId === node.agentId);
+
+          if (
+            isDue &&
+            !agentBusy &&
+            running.size < maxConcurrency &&
+            this.areDependenciesCompleted(node)
+          ) {
             this.log(
               'debug',
               `Node ${node.name} ready to execute - all dependencies completed`,
@@ -748,9 +861,24 @@ export class Graph implements IAgentModule {
           }
         }
 
-        if (running.size > 0) {
-          // Wait for the next node to settle (or the graph timeout) before re-evaluating.
-          await Promise.race([...running.values(), graphTimeout]);
+        // Scheduled nodes that only wait for the clock. Checking at an interval, instead of
+        // sleeping until they are due, keeps the time right when the machine was asleep.
+        const nextDue = Math.min(
+          ...pending
+            .filter((n) => this.areDependenciesCompleted(n))
+            .map((n) => dueTimes.get(n.id) ?? 0)
+            .filter((due) => due > Date.now())
+        );
+        const waits: Promise<void>[] = [...running.values()];
+        if (Number.isFinite(nextDue)) {
+          waits.push(
+            pause(Math.min(nextDue - Date.now(), schedulingOptions.schedulingCheckInterval))
+          );
+        }
+
+        if (waits.length > 0) {
+          // Wait for the next node to settle, the next schedule or the graph timeout.
+          await Promise.race([...waits, graphTimeout]);
           if (graphTimedOut) break;
           continue;
         }
@@ -892,11 +1020,12 @@ export class Graph implements IAgentModule {
    * Check context size and warn if approaching limits
    */
   private checkContextSize(node: GraphNode): void {
-    if (!this.agent) return;
+    const agent = node.agentId ? this.findKnownAgent(node.agentId) : undefined;
+    if (node.type !== 'task' || !agent) return;
 
     try {
       // Get context window info from agent
-      const contextWindow = (this.agent as Agent).getContextWindow?.();
+      const contextWindow = (agent as Agent).getContextWindow?.();
       if (!contextWindow) return;
 
       const { totalTokens, maxTokens } = contextWindow;
@@ -999,20 +1128,23 @@ export class Graph implements IAgentModule {
       // Task owns context loading and complete transcript persistence under its
       // per-agent conversation lock, including concurrently scheduled siblings.
 
-      // Use the original prompt (context is already loaded in ContextManager)
-      const enhancedPrompt = node.prompt;
-
       // Execute task using the assigned agent
-      if (!this.agent) {
+      let agent: IAgent;
+      try {
+        agent = await this.resolveAgent(node.agentId);
+      } catch (error) {
         throw new GraphNodeError(
-          `No agent available for task node ${node.name}`,
+          error instanceof Error ? error.message : String(error),
           node.id,
           node.name,
           'initialization',
           this.graph.id,
-          parentNodeId
+          parentNodeId,
+          error instanceof Error ? error : undefined
         );
       }
+
+      const enhancedPrompt = this.withDependencyResults(node, agent, node.prompt);
 
       // Determine if sub-agents should be used
       const shouldUseSubAgents = this.shouldUseSubAgents(node);
@@ -1034,7 +1166,7 @@ export class Graph implements IAgentModule {
         }
 
         // Use Task module with sub-agent delegation
-        const taskModule = new Task(this.agent);
+        const taskModule = new Task(agent);
         await taskModule.initialize();
 
         const createdTask = await taskModule.createTask({
@@ -1070,6 +1202,9 @@ export class Graph implements IAgentModule {
           );
         }
 
+        // Update node with task ID
+        node.taskId = createdTask.id;
+
         try {
           const taskResponse = await taskModule.executeTask(createdTask.id, {
             model: node.model,
@@ -1102,7 +1237,7 @@ export class Graph implements IAgentModule {
         }
       } else {
         // Use traditional Task module execution
-        const taskModule = new Task(this.agent);
+        const taskModule = new Task(agent);
         await taskModule.initialize();
 
         const createdTask = await taskModule.createTask({
@@ -1166,6 +1301,53 @@ export class Graph implements IAgentModule {
     );
   }
 
+  /** The agent with this id: the graph's own, one passed to a node, a sub-agent, or a stored one. */
+  private async resolveAgent(agentId: string): Promise<IAgent> {
+    const known = this.findKnownAgent(agentId);
+    if (known) return known;
+
+    let loading = this.loadedAgents.get(agentId);
+    if (!loading) {
+      loading = Agent.findById(agentId).then((agent) => {
+        if (!agent) throw new Error(`Agent ${agentId} not found`);
+        return agent;
+      });
+      this.loadedAgents.set(agentId, loading);
+      // Forget a failed lookup so the agent can be created and the graph run again.
+      loading.catch(() => this.loadedAgents.delete(agentId));
+    }
+    return loading;
+  }
+
+  private findKnownAgent(agentId: string): IAgent | undefined {
+    if (this.agent?.id === agentId) return this.agent;
+    return (
+      this.nodeAgents.get(agentId) ??
+      this.agent?.config.subAgents?.find((subAgent) => subAgent.id === agentId)
+    );
+  }
+
+  /**
+   * Put the results of a node's dependencies in front of its prompt when its agent has not seen
+   * them: they ran on another agent, or in a session that is gone.
+   */
+  private withDependencyResults(node: GraphNode, agent: IAgent, prompt: string): string {
+    const results: string[] = [];
+    for (const depId of node.dependencies) {
+      const dependency = this.getNode(depId);
+      if (dependency?.type !== 'task' || !dependency.result) continue;
+      const seen =
+        dependency.agentId === node.agentId &&
+        (agent.hasMemory() ||
+          agent.getContext().some((message) => message.metadata?.taskId === dependency.taskId));
+      if (seen) continue;
+      const result = parseTaskResult(dependency.result);
+      if (result) results.push(`${dependency.name}:\n${result}`);
+    }
+    if (results.length === 0) return prompt;
+    return `Results of the previous steps:\n\n${results.join('\n\n')}\n\nCurrent step:\n${prompt}`;
+  }
+
   /**
    * Save task response to memory with graph context
    */
@@ -1174,10 +1356,7 @@ export class Graph implements IAgentModule {
       return;
     }
     // A task transcript has already been persisted atomically with its execution.
-    if (result.messages) {
-      this.checkContextSize(node);
-      return;
-    }
+    if (result.messages) return;
 
     try {
       const metadata: Record<string, string | boolean | number> = {
@@ -2106,15 +2285,31 @@ export class Graph implements IAgentModule {
       throw new Error('No agent available for this graph');
     }
 
-    const taskModule = new Task(this.agent);
-    await taskModule.initialize();
-
-    return taskModule.listTasks({
-      graphId: this.graph.id,
-      limit: options?.limit,
-      offset: options?.offset,
-      status: options?.status as 'pending' | 'in_progress' | 'completed' | 'failed' | undefined,
-    });
+    // Tasks belong to the agent that ran them, so ask every agent of this graph. Fetch enough
+    // from each one to apply the limit and offset to the merged list.
+    const limit = options?.limit ?? 100;
+    const offset = options?.offset ?? 0;
+    const agentIds = new Set([
+      this.agent.id,
+      ...this.graph.nodes.flatMap((node) => (node.agentId ? [node.agentId] : [])),
+    ]);
+    const tasks: TaskType[] = [];
+    for (const agentId of agentIds) {
+      const agent = await this.resolveAgent(agentId).catch(() => undefined);
+      if (!agent) continue;
+      const taskModule = new Task(agent);
+      await taskModule.initialize();
+      tasks.push(
+        ...(await taskModule.listTasks({
+          graphId: this.graph.id,
+          limit: offset + limit,
+          status: options?.status as 'pending' | 'in_progress' | 'completed' | 'failed' | undefined,
+        }))
+      );
+    }
+    return tasks
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(offset, offset + limit);
   }
 
   /**
@@ -2126,11 +2321,12 @@ export class Graph implements IAgentModule {
       return null;
     }
 
-    if (!this.agent) {
+    const agentId = node.agentId ?? this.agent?.id;
+    if (!agentId) {
       throw new Error('No agent available for this graph');
     }
 
-    const taskModule = new Task(this.agent);
+    const taskModule = new Task(await this.resolveAgent(agentId));
     await taskModule.initialize();
 
     return taskModule.getTask(node.taskId);
@@ -2291,6 +2487,14 @@ export class Graph implements IAgentModule {
     // Clear knex reference (shared database, don't close)
     this.knex = null;
 
+    // Agents this graph loaded for its nodes belong to it; the others belong to the caller
+    const loaded = await Promise.allSettled(this.loadedAgents.values());
+    this.loadedAgents.clear();
+    this.nodeAgents.clear();
+    for (const result of loaded) {
+      if (result.status === 'fulfilled') await result.value.destroy();
+    }
+
     // Clear agent reference
     this.agent = undefined;
     this.logger = undefined;
@@ -2298,6 +2502,20 @@ export class Graph implements IAgentModule {
     // Reset initialization state
     this.initialized = false;
   }
+}
+
+/** The response text inside a stored node result. */
+function parseTaskResult(result: GraphNode['result']): string | undefined {
+  if (typeof result !== 'string') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(result);
+    if (parsed && typeof parsed === 'object' && 'response' in parsed) {
+      return typeof parsed.response === 'string' ? parsed.response : undefined;
+    }
+  } catch {
+    // Not a task result
+  }
+  return undefined;
 }
 
 export * from './types';

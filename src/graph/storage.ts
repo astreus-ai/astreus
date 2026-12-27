@@ -1,11 +1,47 @@
 import { Knex } from 'knex';
 import crypto from 'crypto';
 import { getDatabase, Database } from '../database/index';
-import { Graph, GraphNode, GraphEdge } from './types';
-import { encryptSensitiveFields, decryptSensitiveFields } from '../database/utils';
+import { Graph, GraphConfig, GraphNode, GraphEdge } from './types';
+import { encryptSensitiveFields, decryptSensitiveFields, parseStoredJson } from '../database/utils';
+import { parseTimestamp, toTimestamp } from '../database/timestamps';
 import { Logger } from '../logger/types';
 import { getLogger } from '../logger';
 import { MetadataObject } from '../types';
+
+// Options without a column of their own. They are kept together in the `settings` JSON column,
+// so a loaded graph runs exactly like the one that was saved.
+const GRAPH_SETTINGS = [
+  'subAgentAware',
+  'optimizeSubAgentUsage',
+  'subAgentCoordination',
+  'maxContextTokens',
+  'contextWarningThreshold',
+  'subAgentNodeTimeout',
+] as const satisfies readonly (keyof GraphConfig)[];
+
+const NODE_SETTINGS = [
+  'schedule',
+  'useSubAgents',
+  'subAgentDelegation',
+  'subAgentCoordination',
+  'usage',
+] as const satisfies readonly (keyof GraphNode)[];
+
+function serializeSettings<T, K extends keyof T>(source: T, keys: readonly K[]): string | null {
+  const settings = Object.fromEntries(
+    keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]])
+  );
+  return Object.keys(settings).length > 0 ? JSON.stringify(settings) : null;
+}
+
+function parseSettings<T, K extends keyof T>(stored: unknown): Pick<Partial<T>, K> {
+  return (parseStoredJson(stored ?? null, 'settings') ?? {}) as Pick<Partial<T>, K>;
+}
+
+/** SQLite returns booleans as 0 and 1. */
+function toOptionalBoolean(value: unknown): boolean | undefined {
+  return value === null || value === undefined ? undefined : Boolean(value);
+}
 
 export class GraphStorage {
   private knex: Knex | null = null;
@@ -74,12 +110,17 @@ export class GraphStorage {
         table.integer('retryAttempts').defaultTo(0);
         table.boolean('autoLink').defaultTo(false);
         table.json('metadata').nullable();
+        table.json('settings').nullable(); // Remaining graph options (GRAPH_SETTINGS)
         table.enu('status', ['idle', 'running', 'completed', 'failed', 'paused']).defaultTo('idle');
         table.timestamp('startedAt').nullable();
         table.timestamp('completedAt').nullable();
         table.timestamps(true, true);
         table.index(['defaultAgentId']);
         table.index(['status']);
+      });
+    } else if (!(await knex.schema.hasColumn('graphs', 'settings'))) {
+      await knex.schema.alterTable('graphs', (table) => {
+        table.json('settings').nullable();
       });
     }
 
@@ -111,6 +152,7 @@ export class GraphStorage {
         table.text('result').nullable(); // TEXT - stores encrypted string
         table.text('error').nullable();
         table.json('metadata').nullable(); // JSONB - stores actual JSON data
+        table.json('settings').nullable(); // Remaining node options and usage (NODE_SETTINGS)
         table.timestamps(true, true);
         table.index(['graphId']);
         table.index(['nodeId']);
@@ -121,6 +163,12 @@ export class GraphStorage {
         table.index(['graphId', 'priority']); // Composite index for priority queue
       });
     } else {
+      if (!(await knex.schema.hasColumn('graph_nodes', 'settings'))) {
+        await knex.schema.alterTable('graph_nodes', (table) => {
+          table.json('settings').nullable();
+        });
+      }
+
       // Check and add task relationship column
       const hasTaskId = await knex.schema.hasColumn('graph_nodes', 'taskId');
 
@@ -198,6 +246,7 @@ export class GraphStorage {
         retryAttempts: graph.config.retryAttempts,
         autoLink: graph.config.autoLink || false,
         metadata: graph.config.metadata ? JSON.stringify(graph.config.metadata) : null,
+        settings: serializeSettings(graph.config, GRAPH_SETTINGS),
         status: graph.status,
         startedAt: graph.startedAt,
         completedAt: graph.completedAt,
@@ -233,6 +282,7 @@ export class GraphStorage {
               result: node.result || null, // TEXT field - store as-is, no JSON.stringify
               error: node.error,
               metadata: node.metadata ? JSON.stringify(node.metadata) : null,
+              settings: serializeSettings(node, NODE_SETTINGS),
             };
 
             return encryptSensitiveFields(
@@ -307,7 +357,7 @@ export class GraphStorage {
           agentId: decryptedNode.agentId as string | undefined,
           prompt: decryptedNode.prompt as string | undefined,
           model: decryptedNode.model as string | undefined,
-          stream: decryptedNode.stream as boolean | undefined,
+          stream: toOptionalBoolean(decryptedNode.stream),
           taskId: decryptedNode.taskId as string | undefined, // Task ID from execution
           status: decryptedNode.status as GraphNode['status'],
           priority: decryptedNode.priority as number,
@@ -326,11 +376,12 @@ export class GraphStorage {
             }
             return [];
           })(),
-          result: decryptedNode.result as string | undefined, // TEXT field - no JSON parse needed
-          error: decryptedNode.error as string | undefined,
+          result: (decryptedNode.result as string | null) ?? undefined, // TEXT field - no JSON parse needed
+          error: (decryptedNode.error as string | null) ?? undefined,
           metadata: (decryptedNode.metadata as unknown as MetadataObject) || undefined, // Already parsed by decryptSensitiveFields
-          createdAt: new Date(node.created_at),
-          updatedAt: new Date(node.updated_at),
+          ...parseSettings<GraphNode, (typeof NODE_SETTINGS)[number]>(node.settings),
+          createdAt: parseTimestamp(node.created_at),
+          updatedAt: parseTimestamp(node.updated_at),
         };
       })
     );
@@ -358,10 +409,11 @@ export class GraphStorage {
         id: graphId,
         name: decryptedGraphData.name as string,
         description: decryptedGraphData.description as string | undefined,
-        maxConcurrency: decryptedGraphData.maxConcurrency as number | undefined,
-        timeout: decryptedGraphData.timeout as number | undefined,
-        retryAttempts: decryptedGraphData.retryAttempts as number | undefined,
-        autoLink: decryptedGraphData.autoLink as boolean | undefined,
+        maxConcurrency: (decryptedGraphData.maxConcurrency as number | null) ?? undefined,
+        timeout: (decryptedGraphData.timeout as number | null) ?? undefined,
+        retryAttempts: (decryptedGraphData.retryAttempts as number | null) ?? undefined,
+        autoLink: toOptionalBoolean(decryptedGraphData.autoLink),
+        ...parseSettings<GraphConfig, (typeof GRAPH_SETTINGS)[number]>(graphData.settings),
         metadata: (decryptedGraphData.metadata as unknown as MetadataObject) || undefined, // Already parsed by decryptSensitiveFields
       },
       nodes,
@@ -374,8 +426,8 @@ export class GraphStorage {
         ? new Date(decryptedGraphData.completedAt as string)
         : undefined,
       executionLog: [], // Execution log is runtime only
-      createdAt: new Date(graphData.created_at),
-      updatedAt: new Date(graphData.updated_at),
+      createdAt: parseTimestamp(graphData.created_at),
+      updatedAt: parseTimestamp(graphData.updated_at),
     };
 
     return graph;
@@ -393,6 +445,11 @@ export class GraphStorage {
     await knex.transaction(async (trx) => {
       // Prepare and encrypt graph update data
       const graphUpdateData = {
+        maxConcurrency: graph.config.maxConcurrency,
+        timeout: graph.config.timeout ?? null,
+        retryAttempts: graph.config.retryAttempts,
+        autoLink: graph.config.autoLink || false,
+        settings: serializeSettings(graph.config, GRAPH_SETTINGS),
         status: graph.status,
         startedAt: graph.startedAt,
         completedAt: graph.completedAt,
@@ -402,7 +459,9 @@ export class GraphStorage {
         graphUpdateData as Record<string, string | number | boolean | null | undefined | Date>,
         'graphs'
       );
-      await trx('graphs').where({ id: graphId }).update(encryptedGraphUpdate);
+      await trx('graphs')
+        .where({ id: graphId })
+        .update({ ...encryptedGraphUpdate, updated_at: toTimestamp(knex) });
 
       // Batch query: Get all existing nodes in one query (prevents N+1)
       const existingNodes = await trx('graph_nodes')
@@ -421,18 +480,28 @@ export class GraphStorage {
 
       // Batch update existing nodes
       for (const node of nodesToUpdate) {
+        // null, not undefined, clears a column: an undefined value is left out of the update
         const nodeUpdateData = {
+          agentId: node.agentId ?? null,
+          prompt: node.prompt ?? null,
+          model: node.model ?? null,
+          stream: node.stream ?? null,
           status: node.status,
-          taskId: node.taskId,
+          priority: node.priority,
+          dependencies: JSON.stringify(node.dependencies),
+          taskId: node.taskId ?? null,
           result: node.result || null,
-          error: node.error,
+          error: node.error ?? null,
+          settings: serializeSettings(node, NODE_SETTINGS),
         };
 
         const encryptedNodeUpdate = await encryptSensitiveFields(
           nodeUpdateData as Record<string, string | number | boolean | null | undefined | Date>,
           'graph_nodes'
         );
-        await trx('graph_nodes').where({ graphId, nodeId: node.id }).update(encryptedNodeUpdate);
+        await trx('graph_nodes')
+          .where({ graphId, nodeId: node.id })
+          .update({ ...encryptedNodeUpdate, updated_at: toTimestamp(knex) });
       }
 
       // Batch insert new nodes
@@ -460,6 +529,7 @@ export class GraphStorage {
               result: node.result || null,
               error: node.error,
               metadata: node.metadata ? JSON.stringify(node.metadata) : null,
+              settings: serializeSettings(node, NODE_SETTINGS),
             };
 
             return encryptSensitiveFields(
@@ -538,7 +608,7 @@ export class GraphStorage {
       id: g.id,
       name: g.name,
       status: g.status,
-      createdAt: new Date(g.created_at),
+      createdAt: parseTimestamp(g.created_at),
     }));
   }
 }

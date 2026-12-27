@@ -1,4 +1,5 @@
 import { Agent } from '../agent';
+import type { IAgent } from '../agent/types';
 import { MetadataObject } from '../types';
 
 /**
@@ -99,8 +100,8 @@ export interface GraphConfig {
   name: string;
   description?: string;
   maxConcurrency?: number;
-  timeout?: number;
-  retryAttempts?: number;
+  timeout?: number; // Limit for a whole run in ms (default: 5 minutes); run({ timeout }) overrides it
+  retryAttempts?: number; // How often a failed node runs again before it counts as failed (default: 0)
   subAgentAware?: boolean;
   optimizeSubAgentUsage?: boolean;
   subAgentCoordination?: 'parallel' | 'sequential' | 'adaptive';
@@ -161,7 +162,8 @@ export interface AddTaskNodeOptions extends AddNodeOptions {
   name?: string; // Optional name for the task
   prompt: string;
   model?: string;
-  agentId?: string; // UUID - Override default agent
+  agentId?: string; // UUID - Run on this agent instead of the graph's (loaded when needed)
+  agent?: IAgent; // Run on this agent instance, with the plugins and MCP servers it has
   stream?: boolean; // Enable streaming for this task
   schedule?: string; // Simple schedule string (e.g., 'daily@07:00', 'weekly@monday@09:00')
   dependsOn?: string[]; // Node names that must complete first (alternative to dependencies)
@@ -174,6 +176,7 @@ export interface AddTaskNodeOptions extends AddNodeOptions {
 export interface GraphSchedulingOptions {
   respectSchedules?: boolean; // Whether to respect node schedules during execution
   waitForScheduled?: boolean; // Whether to wait for scheduled nodes or skip them
+  timezone?: string; // IANA timezone of schedule times (default: 'UTC')
   schedulingCheckInterval?: number; // How often to check for scheduled nodes (ms)
   onChunk?: (chunk: string) => void; // Callback for streaming chunks
 }

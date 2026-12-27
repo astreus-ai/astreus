@@ -36,12 +36,12 @@ Astreus AI 是一个开源的 TypeScript 框架，用于构建能委派给子智
 
 - **[智能体](https://astreus.pzza.works/zh-Hans/docs/framework/agent)**：`Agent.create()` 会把智能体配置存入数据库，之后再次运行时按名称返回同一个智能体。智能体通过 `ask()` 作答，也可以用 `stream: true` 和 `onChunk` 回调进行流式输出。
 - **[子智能体](https://astreus.pzza.works/zh-Hans/docs/framework/sub-agents)**：协调者以 `auto`、`manual` 或 `sequential` 委派方式把工作交给专职智能体，并行或依次运行它们。
-- **[图工作流](https://astreus.pzza.works/zh-Hans/docs/framework/graph)**：任务节点和智能体节点以依赖图的形式运行。相互独立的节点最多可按 `maxConcurrency` 并行执行，支持单节点超时和整体超时，并统计每次运行的 token 用量和成本。
+- **[图工作流](https://astreus.pzza.works/zh-Hans/docs/framework/graph)**：任务节点和智能体节点以依赖图的形式运行。不同智能体的节点最多可按 `maxConcurrency` 并行执行，支持调度、重试、单节点超时和整体超时，并统计每次运行的 token 用量和成本。
 - **[持久记忆](https://astreus.pzza.works/zh-Hans/docs/framework/memory)**：每个智能体都有重启后依然保留的记忆，支持文本搜索和基于嵌入的相似度搜索。
 - **[上下文管理](https://astreus.pzza.works/zh-Hans/docs/framework/context)**：可选的长对话自动压缩，支持 `summarize`、`selective` 和 `hybrid` 策略。
 - **[任务](https://astreus.pzza.works/zh-Hans/docs/framework/task)**：创建并执行带附件（图片、PDF、文本、Markdown、代码、JSON）的任务。
 - **[插件](https://astreus.pzza.works/zh-Hans/docs/framework/plugin)**：注册带类型参数的自定义工具，模型通过函数调用来使用它们。
-- **[MCP](https://astreus.pzza.works/zh-Hans/docs/framework/mcp)**：以本地进程启动 Model Context Protocol 服务器，并把其工具提供给智能体。
+- **[MCP](https://astreus.pzza.works/zh-Hans/docs/framework/mcp)**：以本地进程或通过 HTTP 连接 Model Context Protocol 服务器，并把其工具提供给智能体。
 - **[知识库（RAG）](https://astreus.pzza.works/zh-Hans/docs/framework/knowledge)**：导入文件或目录（包括 PDF），进行分块和嵌入，让智能体通过内置工具检索。使用带 pgvector 的 PostgreSQL。
 - **[视觉](https://astreus.pzza.works/zh-Hans/docs/framework/vision)**：分析和描述图片、从图片中提取文字，或在提示词中附加图片。
 - **[多模型提供商](https://astreus.pzza.works/zh-Hans/docs/framework/llm)**：OpenAI、Anthropic（Claude）、Google Gemini 和 Ollama 共用一套 API。提供商根据模型名称自动选择，OpenAI 兼容网关可通过 `OPENAI_BASE_URL` 使用。
@@ -147,6 +147,15 @@ console.log(result.success, result.results[summary]);
 
 `dependencies` 接收 `addTaskNode()` 返回的节点 ID；`dependsOn` 则接收节点名称。
 
+除非为节点指定单独的智能体，否则节点使用图的智能体运行。不同智能体的节点并行执行；使用同一智能体的节点共享其对话，因此依次执行：
+
+```ts
+const reviewer = await Agent.create({ name: 'Reviewer', model: 'claude-sonnet-5-6' });
+graph.addTaskNode({ name: 'Review', prompt: 'Check the facts', agent: reviewer, dependsOn: ['Research'] });
+```
+
+设置了 `schedule`（例如 `after:5s` 或 `daily@07:00`）的节点会在依赖完成后等到该时间点；图的 `retryAttempts` 会先重新运行失败的节点，然后才跳过其后的节点。
+
 ### 自定义工具与 MCP 服务器
 
 ```ts
@@ -172,13 +181,15 @@ const weatherPlugin: PluginDefinition = {
 };
 await agent.registerPlugin(weatherPlugin);
 
-// MCP 服务器根据命令及其参数以本地进程启动。
+// 指定 command 时，服务器以本地进程启动。
 await agent.addMCPServers([
   {
     name: 'filesystem',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-filesystem', process.cwd()],
   },
+  // 指定 url 时，连接远程服务器（Streamable HTTP）。
+  { name: 'docs', url: 'https://example.com/mcp', headers: { Authorization: `Bearer ${token}` } },
 ]);
 
 console.log(await agent.ask("What's the weather in Tokyo?"));
@@ -215,7 +226,7 @@ console.log(getModelsByProvider('claude')); // 'openai' | 'claude' | 'gemini' | 
 
 ## 当前限制
 
-- **不会执行调度。** 任务节点接受 `schedule` 字符串（例如 `daily@07:00` 或 `after:5s`），`parseScheduleString()` 也能解析它，但 `graph.run()` 不会等待调度，也不会按调度触发。调用 `run()` 时，节点按依赖顺序运行。
+- **调度在 `graph.run()` 内执行。** 带调度的节点在每次 `run()` 中于下一个时间点运行一次，在此之前进程必须保持运行。`agent.createTask()` 上的 `schedule` 会被保存，但 `executeTask()` 会立即开始。
 - **不会评估边条件。** `graph.addEdge(from, to, condition)` 会把条件随图一起保存，但每条边都被当作普通依赖处理。
 - **知识库需要 PostgreSQL。** 知识库（RAG）存储使用 pgvector 和独立的 `KNOWLEDGE_DB_URL`，与主数据库分开。
 

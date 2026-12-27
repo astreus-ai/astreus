@@ -1,5 +1,12 @@
 import crypto from 'crypto';
-import { IAgentModule, IAgent, ISubAgentMethods } from '../agent/types';
+import {
+  IAgentModule,
+  IAgent,
+  IMCPMethods,
+  IPluginMethods,
+  ISubAgentMethods,
+} from '../agent/types';
+import { MCPServerDefinition } from '../mcp/types';
 import { SubAgentRunOptions } from '../sub-agent/types';
 import {
   Task as TaskType,
@@ -30,11 +37,13 @@ import { Memory as MemoryType } from '../memory/types';
 import { Knex } from 'knex';
 import { Logger } from '../logger/types';
 import { encryptSensitiveFields, decryptSensitiveFields } from '../database/utils';
+import { parseTimestamp, toTimestamp } from '../database/timestamps';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { DEFAULT_AGENT_CONFIG } from '../agent/defaults';
 import { DEFAULT_TASK_CONFIG } from './defaults';
 import { convertToolParametersToJsonSchema } from '../plugin';
+import { supportsImageInput } from '../llm/models';
 import { MetadataObject } from '../types';
 
 /**
@@ -86,6 +95,8 @@ export class Task implements IAgentModule {
   private static readonly MAX_TOOL_CALLS = DEFAULT_TASK_CONFIG.maxToolCalls;
   // AsyncMutex pattern for race condition prevention (replaces spin-wait)
   private static initMutex = new AsyncMutex();
+  // Plugins of tasks created here. Their handlers are functions, so the database cannot hold them.
+  private taskPlugins = new Map<string, NonNullable<TaskRequest['plugins']>>();
 
   constructor(private agent: IAgent) {
     this.logger = agent.logger;
@@ -170,7 +181,7 @@ export class Task implements IAgentModule {
     await this.ensureDatabase();
     const tableName = 'tasks';
 
-    const metadata = request.metadata || {};
+    const metadata: MetadataObject = { ...request.metadata };
     if (request.useTools !== undefined) {
       metadata.useTools = request.useTools;
     }
@@ -247,6 +258,8 @@ export class Task implements IAgentModule {
       status: 'pending',
       metadata: Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null,
       executionContext: request.executionContext ? JSON.stringify(request.executionContext) : null,
+      created_at: toTimestamp(this.getKnex()),
+      updated_at: toTimestamp(this.getKnex()),
     };
 
     // Encrypt sensitive fields using centralized encryption
@@ -264,6 +277,8 @@ export class Task implements IAgentModule {
       'tasks'
     );
     const formattedTask = this.formatTask(decryptedTask as unknown as TaskDbRow);
+
+    if (request.plugins?.length) this.taskPlugins.set(formattedTask.id, request.plugins);
 
     // User-facing success message
     this.logger.info(`Task created with ID: ${formattedTask.id}`);
@@ -325,6 +340,7 @@ export class Task implements IAgentModule {
     // Update status to in_progress
     await this.updateTaskStatus(taskId, 'in_progress');
 
+    let removeTaskTools: (() => Promise<void>) | undefined;
     try {
       // Graph context must load inside the same agent transaction as inference and persistence.
       if (task.graphId && this.agent.loadGraphContext) {
@@ -341,37 +357,8 @@ export class Task implements IAgentModule {
       // Add memory context if agent has memory enabled
       const agentHasMemory = this.agent.config.memory || false;
 
-      // Add task-level MCP servers if specified
-      if (
-        task.metadata?.mcpServers &&
-        this.agent &&
-        'addMCPServers' in this.agent &&
-        typeof this.agent.addMCPServers === 'function'
-      ) {
-        await this.agent.addMCPServers(task.metadata.mcpServers);
-      }
-
-      // Add task-level plugins if specified
-      if (
-        task.metadata?.plugins &&
-        typeof task.metadata.plugins === 'string' &&
-        this.agent &&
-        'registerPlugin' in this.agent &&
-        typeof this.agent.registerPlugin === 'function'
-      ) {
-        try {
-          const parsedPlugins = JSON.parse(task.metadata.plugins);
-          if (Array.isArray(parsedPlugins)) {
-            for (const pluginData of parsedPlugins) {
-              await this.agent.registerPlugin(pluginData.plugin, pluginData.config);
-            }
-          }
-        } catch (error) {
-          this.logger.debug('Failed to parse plugins metadata', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
+      // Task-level MCP servers and plugins are there for this task only
+      removeTaskTools = await this.addTaskTools(task);
 
       // Check for sub-agent delegation options
       const taskUseSubAgents = task.metadata?.useSubAgents;
@@ -483,11 +470,10 @@ export class Task implements IAgentModule {
 
         if (agentHasMemory && !task.graphId) {
           const memory = new Memory(this.agent);
-          const recentMemories = await memory.listMemories({
-            limit: 20,
-            orderBy: 'createdAt',
-            order: 'asc',
-          });
+          // The latest 20, in the order they were said
+          const recentMemories = (
+            await memory.listMemories({ limit: 20, orderBy: 'createdAt', order: 'desc' })
+          ).reverse();
 
           if (recentMemories.length > 0) {
             const memoryContext = recentMemories
@@ -565,19 +551,18 @@ export class Task implements IAgentModule {
                 options?.model ||
                 this.agent.config.model ||
                 'gpt-4o';
-              const visionCapableModels = [
-                'gpt-4o',
-                'gpt-4o-mini',
-                'gpt-4-turbo',
-                'gpt-4-vision-preview',
-                'claude-3',
-                'gemini',
-              ];
-              const isVisionCapable = visionCapableModels.some((vm) => visionModel.includes(vm));
+              const isVisionCapable = supportsImageInput(visionModel);
+              if (!isVisionCapable) {
+                this.logger.warn(
+                  `Model ${visionModel} does not read images; set visionModel on the agent to send the attachment`
+                );
+              }
 
               if (isVisionCapable) {
                 // Create multi-modal content
-                const contentParts: LLMMessageContentPart[] = [{ type: 'text', text: task.prompt }];
+                const contentParts: LLMMessageContentPart[] = [
+                  { type: 'text', text: contextualPrompt },
+                ];
 
                 // Maximum image size limit (10MB) to prevent memory issues
                 const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
@@ -659,8 +644,8 @@ export class Task implements IAgentModule {
         const llmOptions = {
           model: modelToUse,
           messages: llmMessages,
-          temperature: this.agent.config.temperature || DEFAULT_AGENT_CONFIG.temperature,
-          maxTokens: this.agent.config.maxTokens || DEFAULT_AGENT_CONFIG.maxTokens,
+          temperature: this.agent.config.temperature ?? DEFAULT_AGENT_CONFIG.temperature,
+          maxTokens: this.agent.config.maxTokens ?? DEFAULT_AGENT_CONFIG.maxTokens,
           tools: tools.length > 0 ? tools : undefined,
         };
 
@@ -870,6 +855,58 @@ export class Task implements IAgentModule {
       });
 
       throw error;
+    } finally {
+      await removeTaskTools?.();
+    }
+  }
+
+  /**
+   * Give the agent the MCP servers and plugins of one task.
+   * Returns a function that takes away again what was added.
+   */
+  private async addTaskTools(task: TaskType): Promise<() => Promise<void>> {
+    const agent: IAgent & Partial<IMCPMethods> & Partial<IPluginMethods> = this.agent;
+    const cleanups: (() => Promise<void> | void)[] = [];
+    const cleanUp = async (): Promise<void> => {
+      for (const cleanup of cleanups.splice(0).reverse()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          this.logger.warn('Failed to remove a task-level tool', {
+            taskId: task.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    };
+
+    try {
+      if (typeof task.metadata?.mcpServers === 'string' && agent.addMCPServer) {
+        const servers = JSON.parse(task.metadata.mcpServers) as MCPServerDefinition[];
+        for (const server of servers) {
+          await agent.addMCPServer(server);
+          cleanups.push(() => agent.removeMCPServer?.(server.name));
+        }
+      }
+
+      if (task.metadata?.plugins && agent.registerPlugin) {
+        const plugins = this.taskPlugins.get(task.id);
+        if (!plugins) {
+          throw new Error(
+            'Task-level plugins contain functions and are not stored; create the task in the process that executes it'
+          );
+        }
+        for (const { plugin, config } of plugins) {
+          // The agent may already have this plugin for good
+          if (agent.listPlugins?.().some((existing) => existing.name === plugin.name)) continue;
+          await agent.registerPlugin(plugin, config);
+          cleanups.push(() => agent.unregisterPlugin?.(plugin.name));
+        }
+      }
+      return cleanUp;
+    } catch (error) {
+      await cleanUp();
+      throw error;
     }
   }
 
@@ -924,7 +961,7 @@ export class Task implements IAgentModule {
         : orderBy === 'updatedAt'
           ? 'updated_at'
           : orderBy === 'completedAt'
-            ? 'completed_at'
+            ? 'completedAt'
             : 'created_at';
 
     let query = this.getKnex()(tableName)
@@ -987,7 +1024,7 @@ export class Task implements IAgentModule {
 
     const [task] = await this.getKnex()(tableName)
       .where({ id, agentId: this.agent.id })
-      .update(encryptedUpdateData)
+      .update({ ...encryptedUpdateData, updated_at: toTimestamp(this.getKnex()) })
       .returning('*');
 
     if (!task) return null;
@@ -1066,9 +1103,9 @@ export class Task implements IAgentModule {
       status: task.status,
       metadata,
       executionContext,
-      createdAt: new Date(task.created_at),
-      updatedAt: new Date(task.updated_at),
-      completedAt: task.completedAt ? new Date(task.completedAt) : undefined,
+      createdAt: parseTimestamp(task.created_at),
+      updatedAt: parseTimestamp(task.updated_at),
+      completedAt: task.completedAt ? parseTimestamp(task.completedAt) : undefined,
     };
   }
 }
